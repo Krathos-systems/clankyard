@@ -1,0 +1,58 @@
+name: clankyard
+
+services:
+  relay:
+    build: relay
+    init: true
+    restart: unless-stopped
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    security_opt: [no-new-privileges]
+    environment:
+      UI_USERS: ${UI_USERS:?see .env.example}
+      UI_ORIGIN: ${UI_ORIGIN:?see .env.example}
+      UI_FROM: ${UI_FROM:?see .env.example}
+      ENDPOINTS: ${ENDPOINTS:?see .env.example}
+      GIT_HOSTS: ${GIT_HOSTS:-}
+      CLIENT_IMAGE: ${CLIENT_IMAGE:-}
+    secrets: [approle]
+    ports:
+      - "${WG_BIND:-0.0.0.0}:51821:51821/udp"
+      - "${UI_BIND:?see .env.example}:8080:8080"
+    networks: [default, inside]
+    depends_on: [valkey, openbao]
+
+  valkey:
+    image: valkey/valkey:9-alpine
+    restart: unless-stopped
+    command: [valkey-server, --appendonly, "yes"]
+    volumes: [valkey:/data]
+    networks: [inside]
+
+  openbao:
+    image: openbao/openbao:2.7.4
+    restart: unless-stopped
+    command: [server]
+    volumes:
+      - ./openbao/config.hcl:/openbao/config/config.hcl:ro
+      - openbao:/openbao/file
+    secrets: [unseal-key]
+    networks: [inside]
+    # Its audit log, too. Without a limit it would fill the disk.
+    logging:
+      driver: local
+      options: { max-size: 20m, max-file: "5" }
+
+networks:
+  inside:
+    internal: true
+
+secrets:
+  approle:
+    file: secrets/approle
+  unseal-key:
+    file: secrets/unseal-key
+
+volumes:
+  valkey:
+  openbao:

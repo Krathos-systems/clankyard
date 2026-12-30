@@ -1,0 +1,78 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    container: rust:1-trixie
+    services:
+      valkey:
+        image: valkey/valkey:9-alpine
+    env:
+      VALKEY_URL: redis://valkey:6379
+      CARGO_PROFILE_DEV_DEBUG: 0
+    defaults:
+      run:
+        working-directory: relay
+    steps:
+      - uses: actions/checkout@v7 # older ones cannot read a SHA-256 repository
+      - uses: actions/cache@v6
+        with:
+          path: |
+            /usr/local/cargo/registry
+            relay/target
+          key: rust-${{ hashFiles('relay/Cargo.lock') }}
+      - run: rustup component add clippy
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  client:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7 # older ones cannot read a SHA-256 repository
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node --test
+        working-directory: client
+
+  # Both images, and on main the one that install commands pull. It has no harness: whoever installs an agent adds those.
+  images:
+    needs: [relay, client]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7 # older ones cannot read a SHA-256 repository
+      - name: The setup of the README
+        run: |
+          printf 'ci\nnot a real password\n' | ./setup.sh
+          docker compose down -v
+      - name: Build the client
+        run: docker build -t client client
+      - name: Every harness can still be added
+        run: docker build --build-arg HARNESSES=claude-code,codex,copilot,cursor,antigravity,pi client
+      - name: Publish the client
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/clankyard-client
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for tag in "${GITHUB_SHA:0:7}" latest; do
+            docker tag client "$image:$tag"
+            docker push "$image:$tag"
+          done

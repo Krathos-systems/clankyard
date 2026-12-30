@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "hooks": {
+    "userPromptSubmitted": [{ "type": "command", "bash": "/usr/local/bin/aegis-sync.sh >/dev/null 2>&1", "timeoutSec": 120 }],
+    "postToolUse": [
+      { "type": "command", "matcher": "bash", "bash": "/usr/local/bin/aegis-sync.sh >/dev/null 2>&1", "timeoutSec": 120 },
+      { "type": "command", "bash": "/usr/local/bin/clankyard-notice.sh copilot", "timeoutSec": 10 }
+    ]
+  }
+}

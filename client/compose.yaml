@@ -1,0 +1,37 @@
+# A forward container. Put wg0.conf from ClankYard's page beside this file, and in .env:
+#   CLAUDE_CODE_OAUTH_TOKEN=   (from `claude setup-token`; only for Claude Code)
+name: clankyard-client
+
+services:
+  client:
+    build:
+      context: .
+      args:
+        HARNESSES: ${HARNESSES:-claude-code}   # with commas: claude-code codex copilot cursor antigravity pi
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ['/run/clankyard:mode=0700']
+    mem_limit: ${CLANKYARD_MEMORY:-4g}
+    pids_limit: ${CLANKYARD_PIDS:-1024}
+    ulimits: { core: 0 }
+    logging:
+      driver: local
+      options: { max-size: 10m, max-file: "3" }
+    cap_drop: [ALL]
+    # Only the entrypoint has these: it makes the tunnel and the firewall, then drops them all, for every process.
+    cap_add: [NET_ADMIN, DAC_READ_SEARCH, SETUID, SETGID, SETPCAP]
+    security_opt: [no-new-privileges]
+    environment:
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      CLANKYARD_GIT_HOSTS: ${CLANKYARD_GIT_HOSTS:-}   # git servers on a private network, as the relay's GIT_HOSTS
+      CLANKYARD_HOST: ${CLANKYARD_HOST:-}   # this machine's name, for the page
+      CLANKYARD_HOST_IPS: ${CLANKYARD_HOST_IPS:-}   # this machine's own addresses, with spaces: the agent cannot reach them
+    volumes:
+      - ${CLANKYARD_CONF:-./wg0.conf}:/run/clankyard/wg0.conf:ro
+      - home:/home/node
+      - work:/work
+      - /tmp   # on disk, and new with each new container
+
+volumes:
+  home:
+  work:

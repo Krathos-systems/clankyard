@@ -1,0 +1,12 @@
+# Root-owned, as managed-settings.json is for Claude Code. Only these hooks run.
+allow_managed_hooks_only = true
+
+[[hooks.UserPromptSubmit]]
+hooks = [{ type = "command", command = "/usr/local/bin/aegis-sync.sh >/dev/null 2>&1", timeout = 120 }]
+
+[[hooks.PostToolUse]]
+matcher = "Bash"
+hooks = [{ type = "command", command = "/usr/local/bin/aegis-sync.sh >/dev/null 2>&1", timeout = 120 }]
+
+[[hooks.PostToolUse]]
+hooks = [{ type = "command", command = "/usr/local/bin/clankyard-notice.sh", timeout = 10 }]

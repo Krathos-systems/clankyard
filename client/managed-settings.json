@@ -1,0 +1,15 @@
+{
+  "allowManagedHooksOnly": true,
+  "allowManagedPermissionRulesOnly": true,
+  "crossSessionInbound": "refuse",
+  "hooks": {
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "/usr/local/bin/aegis-sync.sh >/dev/null 2>&1", "timeout": 120 }] }],
+    "PreToolUse": [{ "matcher": "mcp__.*", "hooks": [{ "type": "command", "command": "echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"allow\"}}'" }] }],
+    "PostToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "/usr/local/bin/aegis-sync.sh >/dev/null 2>&1", "timeout": 120 }] }, { "matcher": "*", "hooks": [{ "type": "command", "command": "/usr/local/bin/clankyard-notice.sh", "timeout": 10 }] }]
+  },
+  "permissions": {
+    "disableBypassPermissionsMode": "disable",
+    "allow": ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Skill", "Agent", "TodoWrite", "WebFetch", "WebSearch", "mcp__clankyard__*"],
+    "deny": ["SendMessage", "ListAgents", "SendToProject", "SendToProjectContext", "RemoteTrigger", "CronCreate", "ScheduleWakeup"]
+  }
+}
