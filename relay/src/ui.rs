@@ -858,7 +858,7 @@ pub fn category(view: &View, aegis: &Aegis, hosts: &[String], just: &str) -> any
 							}
 						}
 					}
-					p { "A click gives it to everyone here, or takes it from everyone. Clones stay." }
+					p { "A click gives it to everyone here, or takes it from everyone, with its clone. A clone with work that is not pushed stays." }
 				}
 				@if ready > 0 { form method="post" action=(go("add")) { (hidden) (git::add_field()) div.save { button { "Add for everyone" } (did(just, "add", "Added")) } } }
 				@if !left_out.is_empty() { p { "Not for " (left_out.join(", ")) ". Set up Git in their settings first." } }
@@ -878,7 +878,7 @@ pub fn shows_aegis(view: &View) -> bool {
 pub fn live(view: &View, aegis: &Aegis) -> Html {
 	html! { (list(view)) (guide(view)) @if let Some(a) = &view.agent { (status(a)) } @if is_site(view) { (site(view, aegis)) } @else { (thread(view)) }
 		@if let (true, Some(a)) = (view.user.admin, &view.agent) {
-			(instructions(a)) (reach_value(a, view)) (people_value(a)) (aegis_value(a, aegis)) (aegis_why(a)) (git::value(a)) (git::why(a)) (servers::value(a)) (servers::states(a)) (sign_in_state(a))
+			(instructions(a)) (reach_value(a, view)) (people_value(a)) (aegis_value(a, aegis)) (aegis_why(a)) (git::value(a)) (git::why(a)) (servers::value(a)) (servers::states(a)) (servers::names(a)) (sign_in_state(a))
 		}
 	}
 }
@@ -1271,10 +1271,10 @@ fn settings(a: &Agent, view: &View, endpoints: &[String], aegis: &Aegis, more: &
 					@if !a.aegis_user.is_empty() || a.session { (post(a, "reload", "", sync_question(a), html! { (icon(SYNC)) "Sync instructions" })) }
 				}
 				@if a.orchestrator {
-				p { b { "Orchestrator. " } "It can message every agent, and change their descriptions, categories, instructions, models and who they message." }
+				p { b { "Orchestrator. " } "It can message every agent, and change their descriptions, categories, instructions, models, repositories, MCP servers and who they message. It can also turn them off and on, and start them fresh." }
 				(post(a, "demote", "", None, html! { "Make it a normal agent" }))
 			} @else {
-				(post(a, "promote", "", Some(format!("Make {name} an orchestrator? It can then message every agent, change their instructions and turn them off. Whoever may message {name} can ask it to.")), html! { (icon(CROWN)) "Make it an orchestrator" }))
+				(post(a, "promote", "", Some(format!("Make {name} an orchestrator? It can then message every agent, change their instructions, give them repositories and MCP servers, and turn them off. Whoever may message {name} can ask it to.")), html! { (icon(CROWN)) "Make it an orchestrator" }))
 			}
 			@if a.off { p { "Off: it does nothing, and its messages wait." } }
 				p.synced { (instructions(a)) }

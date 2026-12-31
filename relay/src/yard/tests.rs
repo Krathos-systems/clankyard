@@ -700,11 +700,11 @@ async fn only_an_orchestrator_changes_others_and_never_itself() {
 	yard.create("c", "keyC", "").await.unwrap();
 	let call = async |tool: &str, args: Value| {
 		let request = json!({ "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": args } });
-		let result = crate::mcp::answer(&yard, "a", &request).await.unwrap().unwrap()["result"].clone();
+		let result = crate::mcp::answer(&yard, &Default::default(), &[], "a", &request).await.unwrap().unwrap()["result"].clone();
 		(result["isError"] == true, result["content"][0]["text"].as_str().unwrap().to_string())
 	};
-	let tools = async || crate::mcp::answer(&yard, "a", &json!({ "id": 1, "method": "tools/list" })).await.unwrap().unwrap().to_string();
-	for tool in ["read_agent", "edit_agent", "stop_agent"] {
+	let tools = async || crate::mcp::answer(&yard, &Default::default(), &[], "a", &json!({ "id": 1, "method": "tools/list" })).await.unwrap().unwrap().to_string();
+	for tool in ["read_agent", "edit_agent", "start_fresh", "stop_agent"] {
 		assert!(!tools().await.contains(tool) && call(tool, json!({ "name": "c", "about": "x" })).await.1.contains("Only an orchestrator"), "{tool}");
 	}
 	assert_eq!(yard.get("c").await.unwrap().about, "");
@@ -729,6 +729,59 @@ async fn only_an_orchestrator_changes_others_and_never_itself() {
 	yard.promote("a", false).await.unwrap();
 	assert!(call("edit_agent", json!({ "name": "c", "about": "x" })).await.0);
 	assert_eq!(yard.get("a").await.unwrap().reach(), ["b"]);
+}
+
+#[tokio::test]
+async fn an_orchestrator_gives_known_repositories_and_found_servers_and_starts_others_fresh() {
+	let (yard, _alone) = setup().await;
+	yard.create("c", "keyC", "remote").await.unwrap();
+	yard.promote("a", true).await.unwrap();
+	let call = async |tool: &str, args: Value| {
+		let request = json!({ "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": args } });
+		let result = crate::mcp::answer(&yard, &Default::default(), &[], "a", &request).await.unwrap().unwrap()["result"].clone();
+		(result["isError"] == true, result["content"][0]["text"].as_str().unwrap().to_string())
+	};
+	let repo = |host: &str, path: &str| Repo { name: format!("{host}/{path}"), url: format!("ssh://git@{host}/{path}.git"), path: path.into() };
+	let mut c = yard.get("c").await.unwrap();
+	c.repos = vec![repo("h", "acme/app"), repo("other", "acme/app"), repo("h", "acme/site")];
+	yard.set_git(&c).await.unwrap();
+
+	let give = async |repos: Value| call("edit_agent", json!({ "name": "b", "repositories": repos })).await;
+	assert!(give(json!(["h/acme/app"])).await.1.contains("no key"));
+	let mut b = yard.get("b").await.unwrap();
+	(b.git_key, b.git_name, b.git_email) = ("k".into(), "B".into(), "b@example.com".into());
+	yard.set_git(&b).await.unwrap();
+	assert!(give(json!(["h/acme/new"])).await.1.contains("known_repositories"));
+	assert!(give(json!(["h/acme/app", "other/acme/app"])).await.1.contains("in the folder acme/app"));
+	assert!(yard.get("b").await.unwrap().repos.is_empty());
+	assert!(!give(json!(["h/acme/app", "h/acme/site"])).await.0);
+	assert!(!give(json!(["h/acme/site"])).await.0);
+	let b = yard.get("b").await.unwrap();
+	assert_eq!((b.repos.len(), &b.gone), (1, &vec![Gone { path: "acme/app".into(), at: b.git_id.clone() }]));
+	assert!(!give(json!(["h/acme/app"])).await.0);
+	assert_eq!(yard.get("b").await.unwrap().gone.iter().map(|g| g.path.as_str()).collect::<Vec<_>>(), ["acme/site"], "what it has again stays");
+
+	let switch = async |on: Value| call("edit_agent", json!({ "name": "b", "mcp_servers": on })).await;
+	assert!(switch(json!(["docs"])).await.1.contains("again in a minute"));
+	let report = |names: &[&str]| Reported { servers: names.iter().map(|n| Delivered { name: n.to_string(), what: "npx x".into() }).collect(), ..Reported::default() };
+	let marker = async || crate::servers::names(&yard.get("b").await.unwrap()).into_string();
+	let none = marker().await;
+	yard.report("b", report(&["docs"])).await.unwrap();
+	let one = marker().await;
+	yard.report("b", report(&["docs"])).await.unwrap();
+	assert!(none != one && one == marker().await, "the page looks again only when there are others");
+	assert!(!switch(json!(["docs"])).await.0);
+	let read: Value = serde_json::from_str(&call("read_agent", json!({ "name": "b" })).await.1).unwrap();
+	assert_eq!((&read["repositories"], &read["mcp_servers"][0]["on"]), (&json!(["h/acme/app"]), &json!(true)));
+	assert_eq!(read["known_repositories"].as_array().unwrap().len(), 3);
+	assert!(!switch(json!([])).await.0 && yard.get("b").await.unwrap().mcp_on.is_empty());
+
+	let before = yard.get("b").await.unwrap().epoch;
+	assert!(!call("start_fresh", json!({ "name": "b" })).await.0);
+	assert_ne!(yard.get("b").await.unwrap().epoch, before);
+	for not in ["a", "c", "gone"] {
+		assert!(call("start_fresh", json!({ "name": not })).await.0, "{not}");
+	}
 }
 
 #[test]
@@ -906,7 +959,7 @@ async fn the_tools_tell_what_to_expect_of_another_agent() {
 	yard.configure("b", talk(&[])).await.unwrap();
 	let call = async |tool: &str, args: Value| {
 		let request = json!({ "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": args } });
-		crate::mcp::answer(&yard, "a", &request).await.unwrap().unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string()
+		crate::mcp::answer(&yard, &Default::default(), &[], "a", &request).await.unwrap().unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string()
 	};
 	let list = call("list_agents", json!({})).await;
 	assert!(list.contains("Fixes websites") && list.contains(r#""can_answer":false"#) && !list.contains("Clients"), "{list}");

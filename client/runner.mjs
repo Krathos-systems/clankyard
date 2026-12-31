@@ -118,11 +118,32 @@ export async function cleanFolder(folder) {
 	for (const name of ["CLAUDE.md", ".claude", ...(committed ? [] : [".git"])]) rmSync(`${folder}/${name}`, { recursive: true, force: true });
 }
 
+/** Why a clone cannot be deleted: something in it is nowhere else. "" when it can. */
+async function unsaved(folder) {
+	const git = async (...args) => {
+		const { code, stdout } = await run("git", ["-C", folder, ...args], { timeout: 60_000 });
+		if (code) throw new Error(`git ${args[0]} failed`);
+		return stdout.split("\0").filter(Boolean);
+	};
+	try {
+		// Aegis names what it writes in this file, also what the repository tracks.
+		const exclude = `${folder}/.git/info/exclude`;
+		const managed = existsSync(exclude) ? await git("ls-files", "-ciz", `--exclude-from=${exclude}`) : [];
+		const changed = [...(await git("diff", "--name-only", "-z", "HEAD")), ...(await git("ls-files", "-oz", "--exclude-standard"))];
+		if (changed.some((file) => !managed.includes(file))) return "it has changes that are not committed";
+		// Every branch and the stash.
+		if ((await git("rev-list", "-n", "1", "--exclude=refs/tags/*", "--all", "--not", "--remotes")).length) return "it has commits or a stash that are not pushed";
+		return "";
+	} catch (e) {
+		return `it could not be checked: ${e.message}`;
+	}
+}
+
 /**
- * Sets up the key and the identity for git, and clones what is missing under `work`. Never touches a clone that is there.
+ * Sets up the key and the identity for git, clones what is missing under `work`, and removes the clones in `gone`. Never touches another clone that is there.
  * Returns what went wrong, or "".
  */
-export async function setUpGit({ key, name, email, repos }, home, work) {
+export async function setUpGit({ key, name, email, repos, gone = [] }, home, work) {
 	const file = `${home}/.ssh/clankyard`;
 	const config = {
 		"core.sshCommand": `ssh -i ${file} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o LogLevel=ERROR -o ConnectTimeout=15`,
@@ -136,6 +157,12 @@ export async function setUpGit({ key, name, email, repos }, home, work) {
 		if (key && value && done.code) return `git config failed: ${done.stderr.trim()}`;
 	}
 	const problems = [];
+	for (const { path } of gone) {
+		if (!existsSync(`${work}/${path}/.git`)) continue;
+		const why = await unsaved(`${work}/${path}`);
+		if (why) problems.push(`Kept the clone of ${path}: ${why}. Give the repository back to go on with it.`);
+		else rmSync(`${work}/${path}`, { recursive: true, force: true });
+	}
 	for (const { url, path } of key ? repos : []) {
 		if (existsSync(`${work}/${path}/.git`)) continue;
 		const { code, stderr } = await run("git", ["clone", "-q", "--", url, `${work}/${path}`], { timeout: CLONE_MS });
@@ -498,7 +525,10 @@ async function main() {
 		gitTried = gitId;
 		const beat = setInterval(() => call("POST", "/poll", { turn: "waiting", aegis }).catch(() => {}), POLL_MS);
 		try {
-			git = await setUpGit(await call("GET", "/git"), process.env.HOME, "/work");
+			const asked = await call("GET", "/git");
+			// Each only once: the agent may clone it again itself.
+			const gone = asked.gone?.filter((g) => Number(g.at) > Number(state.gitId ?? 0));
+			git = await setUpGit({ ...asked, gone }, process.env.HOME, "/work");
 		} catch (e) {
 			git = e.message;
 		} finally {

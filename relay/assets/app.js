@@ -208,7 +208,9 @@ async function update() {
 	}
 	freshen(next);
 	const beside = opened()?.dataset.path, its = beside?.startsWith("/agents/") && (await live(beside));
-	if (its?.ok) freshen(parse(await its.text().catch(() => "")));
+	const other = its?.ok && parse(await its.text().catch(() => ""));
+	if (other) freshen(other);
+	await newServers(other || next);
 	tell();
 	markUnread();
 	if (canvas) draw();
@@ -304,6 +306,14 @@ function renew(next, own) {
 	else if (title && $("main .page[data-title]")) $("main h1").textContent = title;
 	freshen(next);
 	check();
+}
+/** Shows the settings again when the container found other MCP servers, such as those of a repository that is cloned now. */
+async function newServers(next) {
+	const old = $("[data-servers]"), now = old && $(`[data-servers="${CSS.escape(old.dataset.servers)}"]`, next);
+	// What was clicked is still on its way: the next refresh looks again.
+	if (!now || now.textContent === old.textContent || $("form[data-sent]")) return;
+	const r = await fetch(opened()?.dataset.path ?? location.pathname + location.search).catch(() => null);
+	if (r?.ok && !r.redirected && old.isConnected && !$("form[data-sent]")) renew(parse(await r.text()));
 }
 /** A form in the settings that needs its button. */
 async function save(form) {

@@ -258,9 +258,12 @@ not: the container's own rules win.
 ## An agent that manages the others
 
 **Make it an orchestrator**, in an agent's settings, lets it message every agent and gives it tools to read and change the description, category, instructions, model and
-**Can message** of the others, and to stop them or turn them on and off. Tell it "make the tester stricter" and it rewrites the tester's instructions.
+**Can message** of the others, to stop them, turn them on and off, or let them begin a new conversation. Tell it "make the tester stricter" and it rewrites the tester's instructions.
 
-It cannot change itself, make or delete agents, or reach keys, logins, users, repositories and install commands. Instructions that Aegis writes, it cannot change either.
+It also gives them git repositories and takes those away, out of the ones that Aegis lists or that some agent already has. A new address you add yourself, once, for any agent. And it switches their MCP servers on and off.
+Two things follow from that. An agent on the shared key gets that key with its first repository. And a repository's own MCP server runs whatever somebody pushes there.
+
+It cannot change itself, make or delete agents, or reach keys, logins, users and install commands. Instructions that Aegis writes, it cannot change either.
 Whoever may message an orchestrator can ask it for all this, so choose with care whom you share it with and which agents may message it. The relay's log says what it changed.
 A session gets the tools after **Sync instructions**.
 
@@ -281,7 +284,8 @@ In the agent's settings, under **Git**:
    the key. A category has the same field, for all its agents. With Aegis connected, you also choose from the repositories registered there, if its API token may see them.
 
 The container clones each to `/work/<owner>/<repository>`, over SSH, and signs commits with the same key. What fails shows on the page and is
-tried again every 5 minutes, or at **Try again now**. Taking a repository away here does not delete its clone.
+tried again every 5 minutes, or at **Try again now**. Taking a repository away also deletes its clone, with files that git ignores, such as `.env`.
+A clone with changes, a stash or commits that are not pushed stays, and the page says so. It goes when that is pushed. Removing a key deletes no clones.
 
 **The key is the limit, not the list.** The agent can read its key, and reaches everything that key opens.
 

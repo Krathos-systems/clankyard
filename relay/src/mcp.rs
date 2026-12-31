@@ -3,13 +3,21 @@ use anyhow::Result;
 use serde_json::{Value, json};
 
 use crate::{
-	yard::{Agent, Refused, Settings, Yard, harness, is_person, moment, news, refuse, system},
+	git, servers,
+	ui::Aegis,
+	yard::{Agent, Delivered, Refused, Settings, Yard, harness, is_person, moment, news, refuse, system},
 };
 
 const VERSIONS: [&str; 5] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
 
-/// Only an orchestrator gets these. None of them reaches a key, a login, a user, a repository or an install command, or makes or deletes an agent.
-const LEADS: [&str; 3] = ["read_agent", "edit_agent", "stop_agent"];
+/// Only an orchestrator gets these. None of them reaches a key, a login, a user or an install command, makes or deletes an agent, or gives a repository that is new here.
+const LEADS: [&str; 4] = ["read_agent", "edit_agent", "start_fresh", "stop_agent"];
+
+/// Only these look at the repositories that Aegis has, so nothing else waits for it.
+pub fn needs_aegis(request: &Value) -> bool {
+	let call = &request["params"];
+	call["name"] == "read_agent" || (call["name"] == "edit_agent" && !call["arguments"]["repositories"].is_null())
+}
 
 pub fn tools(me: &Agent) -> Value {
 	let tool = |name, description, properties: Value, required: &[&str]| {
@@ -46,10 +54,10 @@ pub fn tools(me: &Agent) -> Value {
 	if me.orchestrator {
 		let name = json!({ "name": { "type": "string" } });
 		all.as_array_mut().expect("a list").extend([
-			tool("read_agent", "The settings of an agent: its description, category, instructions, model and the models it can have, and whom it may message by itself.", name.clone(), &["name"]),
+			tool("read_agent", "The settings of an agent: its description, category, instructions, model and the models it can have, whom it may message by itself, its git repositories and the ones it can get, and its MCP servers.", name.clone(), &["name"]),
 			tool(
 				"edit_agent",
-				"Change the settings of another agent. What you leave out stays as it is; what you give replaces the old value, so read the agent first. `instructions` is the whole text that it always reads first. `can_message` is the whole list of agents it may message. `category` is \"\" for none, or a name, also a new one. Off, it stops at once and its messages wait.",
+				"Change the settings of another agent. What you leave out stays as it is; what you give replaces the old value, so read the agent first. `instructions` is the whole text that it always reads first. `can_message` is the whole list of agents it may message. `category` is \"\" for none, or a name, also a new one. Off, it stops at once and its messages wait. `repositories` is the whole list of those it works in, out of `known_repositories`: a new one is cloned, and the clone of one that you leave out is deleted, unless it has work that is not pushed. `mcp_servers` is the whole list of those that are on. The ones of a new repository appear in `read_agent` a minute or so after it is cloned.",
 				json!({
 					"name": { "type": "string" },
 					"about": { "type": "string", "maxLength": 160 },
@@ -57,10 +65,13 @@ pub fn tools(me: &Agent) -> Value {
 					"instructions": { "type": "string" },
 					"model": { "type": "string", "description": "One of `models` from `read_agent`" },
 					"can_message": { "type": "array", "items": { "type": "string" } },
+					"repositories": { "type": "array", "items": { "type": "string" } },
+					"mcp_servers": { "type": "array", "items": { "type": "string" } },
 					"on": { "type": "boolean" }
 				}),
 				&["name"]
 			),
+			tool("start_fresh", "Let another agent forget its conversation: its next turn begins a new one. Its files, memory and settings stay, and a turn that runs now goes on.", name.clone(), &["name"]),
 			tool("stop_agent", "Stop what another agent is doing now. The messages it is working on are dropped.", name, &["name"]),
 		]);
 	}
@@ -84,7 +95,7 @@ fn sent(to: &Agent) -> String {
 }
 
 /// Changes what is given and leaves the rest. Everything is looked at first, so a mistake in one changes nothing.
-async fn edit(yard: &Yard, me: &Agent, name: &str, args: &Value) -> Result<String> {
+async fn edit(yard: &Yard, aegis: &Aegis, hosts: &[String], me: &Agent, name: &str, args: &Value) -> Result<String> {
 	if name == me.name {
 		refuse!("You cannot change yourself. An administrator can.");
 	}
@@ -100,10 +111,17 @@ async fn edit(yard: &Yard, me: &Agent, name: &str, args: &Value) -> Result<Strin
 		Value::Bool(on) => Some(*on),
 		_ => refuse!("`on` is true or false."),
 	};
-	let peers: Option<Vec<String>> = serde_json::from_value(args["can_message"].clone()).map_err(|_| Refused("`can_message` is a list of names.".into()))?;
+	let names = |key: &str| serde_json::from_value::<Option<Vec<String>>>(args[key].clone()).map_err(|_| Refused(format!("`{key}` is a list of names.")));
+	let (peers, repos, on_servers) = (names("can_message")?, names("repositories")?, names("mcp_servers")?);
 	let known: Vec<String> = yard.list().await?.into_iter().map(|a| a.name).collect();
 	if let Some(gone) = peers.iter().flatten().find(|p| !known.contains(p)) {
 		refuse!("There is no agent named {gone}.");
+	}
+	if let Some(wanted) = &on_servers {
+		let found = yard.reported(name).await?.unwrap_or_default().servers;
+		if let Some(gone) = wanted.iter().find(|w| !agent.mcp_on.contains(w) && !found.iter().any(|s| s.name == **w)) {
+			refuse!("{name} has no MCP server {gone}. If it comes from a new repository, its container may still be setting that up: read the agent again in a minute.");
+		}
 	}
 	let mut did = vec![];
 	let work = async {
@@ -112,6 +130,10 @@ async fn edit(yard: &Yard, me: &Agent, name: &str, args: &Value) -> Result<Strin
 			yard.set_harness(name, &agent.harness, model).await?;
 			did.push("model");
 		}
+		if let Some(repos) = repos {
+			git::choose(yard, aegis, hosts, name, &repos).await?;
+			did.push("repositories");
+		}
 		if let Some(instructions) = instructions {
 			yard.instruct(name, instructions).await?;
 			did.push("instructions");
@@ -119,6 +141,10 @@ async fn edit(yard: &Yard, me: &Agent, name: &str, args: &Value) -> Result<Strin
 		if let Some(peers) = peers {
 			yard.configure(name, Settings { peers: Some(peers), ..Settings::default() }).await?;
 			did.push("can_message");
+		}
+		if let Some(on) = on_servers {
+			servers::switch(yard, name, &on).await?;
+			did.push("mcp_servers");
 		}
 		if about.is_some() || category.is_some() {
 			yard.describe(name, category.unwrap_or(&agent.group), about).await?;
@@ -144,7 +170,7 @@ async fn edit(yard: &Yard, me: &Agent, name: &str, args: &Value) -> Result<Strin
 	}
 }
 
-async fn use_tool(yard: &Yard, name: &str, tool: &str, args: &Value) -> Result<String> {
+async fn use_tool(yard: &Yard, aegis: &Aegis, hosts: &[String], name: &str, tool: &str, args: &Value) -> Result<String> {
 	let me = yard.get(name).await?;
 	if me.off {
 		refuse!("An administrator turned you off. Stop here.");
@@ -211,8 +237,23 @@ async fn use_tool(yard: &Yard, name: &str, tool: &str, args: &Value) -> Result<S
 		"read_agent" => {
 			let a = yard.get(text("name")?).await?;
 			let models: Vec<_> = harness(&a.harness).into_iter().flat_map(|h| h.models).map(|(id, _)| *id).collect();
-			let peers = if a.talks { a.peers } else { vec![] };
+			let peers = if a.talks { a.peers.as_slice() } else { &[] };
 			let mut shown = json!({ "name": a.name, "about": a.about, "category": a.group, "harness": a.harness, "model": a.model, "models": models, "can_message": peers, "on": !a.off, "orchestrator": a.orchestrator, "session": a.session });
+			shown["repositories"] = a.repos.iter().map(|r| r.name.as_str()).collect();
+			shown["known_repositories"] = git::known(&yard.list().await?, aegis, hosts).into_keys().collect();
+			let problem = if a.git.is_empty() { git::not_ready(&a) } else { &a.git };
+			if !problem.is_empty() {
+				shown["repositories_problem"] = problem.into();
+			}
+			let state = |s: &Delivered| {
+				let on = a.mcp_on.contains(&s.name);
+				let mut server = json!({ "name": s.name, "runs": s.what, "on": on });
+				if let Some(why) = servers::checked(&a).and_then(|all| all.get(&s.name)).filter(|why| on && !why.is_empty()) {
+					server["problem"] = why.as_str().into();
+				}
+				server
+			};
+			shown["mcp_servers"] = yard.reported(&a.name).await?.unwrap_or_default().servers.iter().map(state).collect();
 			if a.aegis_user.is_empty() {
 				shown["instructions"] = yard.instructions(&a.name).await?.into();
 			} else {
@@ -220,7 +261,19 @@ async fn use_tool(yard: &Yard, name: &str, tool: &str, args: &Value) -> Result<S
 			}
 			Ok(shown.to_string())
 		}
-		"edit_agent" => edit(yard, &me, text("name")?, args).await,
+		"edit_agent" => edit(yard, aegis, hosts, &me, text("name")?, args).await,
+		"start_fresh" => {
+			let to = text("name")?;
+			if to == name {
+				refuse!("That is you. An administrator can.");
+			}
+			if yard.get(to).await?.session {
+				refuse!("{to} is a session. A person starts new conversations there, in the Claude app.");
+			}
+			yard.forget(to).await?;
+			println!("{name} let {to} start fresh");
+			Ok("Its next turn begins a new conversation.".into())
+		}
 		"stop_agent" => {
 			let to = text("name")?;
 			if to == name {
@@ -244,7 +297,7 @@ async fn use_tool(yard: &Yard, name: &str, tool: &str, args: &Value) -> Result<S
 }
 
 /// The answer to one JSON-RPC message, or None for a notification.
-pub async fn answer(yard: &Yard, name: &str, request: &Value) -> Result<Option<Value>> {
+pub async fn answer(yard: &Yard, aegis: &Aegis, hosts: &[String], name: &str, request: &Value) -> Result<Option<Value>> {
 	let Some(id) = request.get("id") else { return Ok(None) };
 	let params = &request["params"];
 	let result = match request["method"].as_str().unwrap_or_default() {
@@ -265,7 +318,7 @@ pub async fn answer(yard: &Yard, name: &str, request: &Value) -> Result<Option<V
 			let tool = params["name"].as_str().unwrap_or_default();
 			let said = |text: String, failed: bool| json!({ "content": [{ "type": "text", "text": text }], "isError": failed });
 			let args = &params["arguments"];
-			let answer = use_tool(yard, name, tool, args).await.map(|text| said(text, false));
+			let answer = use_tool(yard, aegis, hosts, name, tool, args).await.map(|text| said(text, false));
 			match answer {
 				Ok(answer) => answer,
 				Err(e) if e.is::<Refused>() => said(e.to_string(), true),

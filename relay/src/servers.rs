@@ -91,10 +91,12 @@ pub async fn act(yard: &Yard, name: &str, action: &str, form: &Form) -> Result<b
 		"mcp-look" => {}
 		_ => return Ok(false),
 	}
-	// Any other number makes the container fetch the list again.
-	agent.mcp_id = now().to_string();
-	yard.set(name, &[("mcpOn", &serde_json::to_string(&agent.mcp_on)?), ("mcpId", &agent.mcp_id)]).await?;
+	switch(yard, name, &agent.mcp_on).await?;
 	Ok(true)
+}
+/// Exactly these of the delivered servers may run. Any other number makes the container fetch the list again.
+pub async fn switch(yard: &Yard, name: &str, on: &[String]) -> Result<()> {
+	yard.set(name, &[("mcpOn", &serde_json::to_string(on)?), ("mcpId", &now().to_string())]).await
 }
 
 pub async fn section(agent: &Agent, reported: Option<&Reported>, aegis: &Aegis, just: &str) -> Result<Html> {
@@ -102,7 +104,7 @@ pub async fn section(agent: &Agent, reported: Option<&Reported>, aegis: &Aegis, 
 }
 
 /// How the servers of this agent do, or None while its container has not checked the newest list.
-fn checked(agent: &Agent) -> Option<&BTreeMap<String, String>> {
+pub fn checked(agent: &Agent) -> Option<&BTreeMap<String, String>> {
 	(agent.mcp.0 == agent.mcp_id).then_some(&agent.mcp.1)
 }
 const UNCHECKED: [&str; 2] = ["Not checked: offline", "Checking…"];
@@ -128,6 +130,10 @@ fn state(agent: &Agent, name: &str, on: bool) -> Html {
 		}
 	})
 }
+/// Not shown. When it differs from what is on the page, the script fetches the list of servers again.
+pub fn names(agent: &Agent) -> Html {
+	html! { span data-servers=(agent.name) hidden { (agent.mcp_names) } }
+}
 /// Every state that is known, for a page that shows it already.
 pub fn states(agent: &Agent) -> Html {
 	html! { @for name in checked(agent).into_iter().flat_map(BTreeMap::keys) { (state(agent, name, true)) } }
@@ -152,6 +158,7 @@ fn show(agent: &Agent, servers: &Servers, reported: Option<&Reported>, aegis: &A
 	};
 	html! {
 		(fold("MCP servers", value(agent), broken || ["mcp-on", "mcp-look"].contains(&just) || (just == "mcp-remove" && access.is_none()), html! {
+			(names(agent))
 			@if delivered.is_empty() { p { "No servers from Aegis or from this agent's repositories. Add them in Aegis, or in a repository's own MCP file." } }
 			@else {
 				(at_once(&on_agent(agent, "mcp-on"), "From Aegis and its repositories", just, html! {
