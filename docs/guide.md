@@ -165,12 +165,13 @@ An agent's settings are beside its messages, or behind the button at the top rig
 | **People and agents** | Which agents it may start messages to, and which users may use it. Without any agents it does the work, but cannot send. |
 | **Harness and model** | What it runs on, see [above](#choose-its-harness), and which model. Counts from its next message; another model goes on in the same conversation. A container from before 2026-12-29 needs its install command again for this. **Start fresh after 12 quiet hours** begins a new conversation with the next message, which saves reading the old one again; its files and memory stay. A session has neither: choose the model in the Claude app. |
 | **Instructions** | What it always reads first: see below |
-| **Aegis** | Its role and teams, its account or key, and its MCP servers: see below |
 | **Git** | Its repositories, its name on commits and its SSH key: see below |
+| **MCP servers** | Which ones it may start: see below |
+| **Aegis** | Its role and teams, and its account or key: see below |
 | **Machine** | The Claude account it is signed in with, the machine and folder it runs on, its address, and a new install command for another machine |
 | **Reset or delete** | Forget the conversation (not for sessions), delete waiting messages, delete the agent |
 
-**What this agent reads** shows administrators everything it reads there: ClankYard's rules, the tools, and the
+**What this agent reads**, under **Instructions**, shows administrators everything it reads there: ClankYard's rules, the tools, and the
 instructions, skills, subagents and memory in the container, also those of its repositories. The container reports its files within a minute
 after a change. Not shown: the harness's own instructions, a `CLAUDE.md` deeper in a repository, and files brought in with `@`.
 
@@ -297,7 +298,7 @@ An agent installed before this existed (2026-12-26) needs its install command on
 
 ## Give an agent MCP servers
 
-Add them in Aegis, for the agent's role or for a repository it has. In the agent's settings, **Aegis** then lists them under **MCP servers**, each with a switch. They start off.
+Add them in Aegis, for the agent's role or for a repository it has. The agent's settings then list them under **MCP servers**, each with a switch. They start off.
 Aegis's secrets work, and stay out of files. A repository's own `.mcp.json` is listed too, also without Aegis. Of two servers with one name, the one from Aegis is used.
 Switch on a repository's own server only if you trust everybody who can push there: a later push can change what it runs.
 

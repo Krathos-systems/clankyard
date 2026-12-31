@@ -81,6 +81,7 @@ impl Default for Aegis {
 pub struct More {
 	pub git: Html,
 	pub servers: Html,
+	pub aegis_access: Html,
 	pub instructions: Html,
 	pub page: Html,
 }
@@ -1293,12 +1294,13 @@ fn settings(a: &Agent, view: &View, endpoints: &[String], aegis: &Aegis, more: &
 				}))
 			}))
 			@if !a.session { (part("set-harness", PLAY, "Harness and model", runs_on(a, view, just))) }
-			(part("set-instructions", PEN, "Instructions", more.instructions.clone()))
-			(part("set-aegis", SHIELD, "Aegis", html! {
-				(context(a, aegis, just)) (more.servers)
+			(part("set-instructions", PEN, "Instructions", html! {
+				(more.instructions)
 				p { a href={ "/agents/" (name) (READS) } { "What this agent reads" } }
 			}))
 			(part("set-git", BRANCH, "Git", more.git.clone()))
+			(part("set-mcp", TOOL, "MCP servers", more.servers.clone()))
+			(part("set-aegis", SHIELD, "Aegis", html! { (context(a, aegis, just)) (more.aegis_access) }))
 			(part("set-machine", SERVERS, "Machine", html! {
 				@if !installed { p { "Not installed. Its install command is under its messages." } }
 				@else {

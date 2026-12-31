@@ -806,9 +806,11 @@ async fn ui_request(app: &Arc<App>, from: IpAddr, method: Method, uri: Uri, head
 		(Some(agent), _) if user.admin => {
 			let just = query("saved");
 			let reported = app.yard.reported(&agent.name).await?;
+			let (servers, aegis_access) = servers::sections(agent, reported.as_ref(), &aegis, &just).await?;
 			ui::More {
 				git: git::section(agent, &aegis, &app.git_hosts, &just),
-				servers: servers::section(agent, reported.as_ref(), &aegis, &just).await?,
+				servers,
+				aegis_access,
 				instructions: ui::own_instructions(agent, app.yard.instructions(&agent.name).await?, reported.as_ref(), &just),
 				page: Html::default(),
 			}

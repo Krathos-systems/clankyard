@@ -99,8 +99,10 @@ pub async fn switch(yard: &Yard, name: &str, on: &[String]) -> Result<()> {
 	yard.set(name, &[("mcpOn", &serde_json::to_string(on)?), ("mcpId", &now().to_string())]).await
 }
 
-pub async fn section(agent: &Agent, reported: Option<&Reported>, aegis: &Aegis, just: &str) -> Result<Html> {
-	Ok(show(agent, &load(&agent.name).await?, reported, aegis, just))
+/// Its servers, and its access to Aegis, which stands elsewhere on the page.
+pub async fn sections(agent: &Agent, reported: Option<&Reported>, aegis: &Aegis, just: &str) -> Result<(Html, Html)> {
+	let servers = load(&agent.name).await?;
+	Ok((show(agent, &servers, reported, just), access(agent, &servers, aegis, just)))
 }
 
 /// How the servers of this agent do, or None while its container has not checked the newest list.
@@ -143,48 +145,54 @@ fn may(level: &str) -> &str {
 	if level == "editor" { "Can edit" } else { "Can read" }
 }
 
-fn show(agent: &Agent, servers: &Servers, reported: Option<&Reported>, aegis: &Aegis, just: &str) -> Html {
-	let own = aegis.catalog.as_ref().is_ok_and(|c| aegis::own(agent, &aegis.server, &c.users).is_some());
-	let access = servers.0.get("aegis").and_then(|s| s.token.as_ref());
-	let old: Vec<_> = servers.0.iter().filter(|(_, s)| s.token.is_none()).collect();
-	// One kept here goes before one with the same name from Aegis.
-	let delivered: Vec<_> = reported.iter().flat_map(|r| &r.servers).filter(|s| !servers.0.contains_key(&s.name)).collect();
-	let broken = checked(agent).is_some_and(|all| all.values().any(|why| !why.is_empty()));
-	let remove = |name: &str, label: &str, confirm: String| html! {
+fn remove(agent: &Agent, name: &str, label: &str, confirm: String) -> Html {
+	html! {
 		form method="post" action=(on_agent(agent, "mcp-remove")) data-confirm=(confirm) {
 			input type="hidden" name="name" value=(name);
 			button aria-label={ (label) " " (name) } { (label) }
 		}
-	};
+	}
+}
+
+fn show(agent: &Agent, servers: &Servers, reported: Option<&Reported>, just: &str) -> Html {
+	let old: Vec<_> = servers.0.iter().filter(|(_, s)| s.token.is_none()).collect();
+	// One kept here goes before one with the same name from elsewhere.
+	let delivered: Vec<_> = reported.iter().flat_map(|r| &r.servers).filter(|s| !servers.0.contains_key(&s.name)).collect();
 	html! {
-		(fold("MCP servers", value(agent), broken || ["mcp-on", "mcp-look"].contains(&just) || (just == "mcp-remove" && access.is_none()), html! {
-			(names(agent))
-			@if delivered.is_empty() { p { "No servers from Aegis or from this agent's repositories. Add them in Aegis, or in a repository's own MCP file." } }
-			@else {
-				(at_once(&on_agent(agent, "mcp-on"), "From Aegis and its repositories", just, html! {
-					div.rows {
-						@for s in &delivered {
-							@let on = agent.mcp_on.contains(&s.name);
-							label { span { b { (s.name) } (state(agent, &s.name, on)) code { (s.what) } } input.switch type="checkbox" name="on" value=(s.name) checked[on]; }
-						}
-					}
-				}))
-				p { "It uses their tools without asking, also for everybody who may message it. New ones start off." @if agent.session { " A change counts in new conversations." } }
-			}
-			@if !old.is_empty() {
-				ul.servers {
-					@for (name, s) in &old {
-						li {
-							div { b { (name) } (state(agent, name, true)) code { (s.run) } @if !s.keys.is_empty() { span { "With " (s.keys.keys().cloned().collect::<Vec<_>>().join(", ")) } } }
-							(remove(name, "Remove", format!("Remove {name}? It was added here and not in Aegis, and the relay forgets its keys.")))
-						}
+		(names(agent))
+		@if delivered.is_empty() { p { "No servers yet. They come from the MCP file of a repository this agent has, or from Aegis." } }
+		@else {
+			p { (value(agent)) }
+			(at_once(&on_agent(agent, "mcp-on"), "From its repositories and Aegis", just, html! {
+				div.rows {
+					@for s in &delivered {
+						@let on = agent.mcp_on.contains(&s.name);
+						label { span { b { (s.name) } (state(agent, &s.name, on)) code { (s.what) } } input.switch type="checkbox" name="on" value=(s.name) checked[on]; }
 					}
 				}
-				p { "Added here before Aegis did this. They keep running until you remove them." }
+			}))
+			p { "It uses their tools without asking, also for everybody who may message it. New ones start off." @if agent.session { " A change counts in new conversations." } }
+		}
+		@if !old.is_empty() {
+			ul.servers {
+				@for (name, s) in &old {
+					li {
+						div { b { (name) } (state(agent, name, true)) code { (s.run) } @if !s.keys.is_empty() { span { "With " (s.keys.keys().cloned().collect::<Vec<_>>().join(", ")) } } }
+						(remove(agent, name, "Remove", format!("Remove {name}? It was added here, and the relay forgets its keys.")))
+					}
+				}
 			}
-			(did(just, "mcp-remove", "Removed"))
-			@if !delivered.is_empty() || !old.is_empty() { div.stack { (post(agent, "mcp-look", "", None, html! { "Check again" })) (did(just, "mcp-look", "Asked")) } }
-		}))
+			p { "Added here until 2026-12-28. They keep running until you remove them." }
+		}
+		(did(just, "mcp-remove", "Removed"))
+		@if !delivered.is_empty() || !old.is_empty() { div.stack { (post(agent, "mcp-look", "", None, html! { "Check again" })) (did(just, "mcp-look", "Asked")) } }
+	}
+}
+
+fn access(agent: &Agent, servers: &Servers, aegis: &Aegis, just: &str) -> Html {
+	let own = aegis.catalog.as_ref().is_ok_and(|c| aegis::own(agent, &aegis.server, &c.users).is_some());
+	let access = servers.0.get("aegis").and_then(|s| s.token.as_ref());
+	html! {
 		@if own || access.is_some() {
 			(fold("Access to Aegis", html! { @match access { Some((level, _)) => (tag(TEAM, may(level))), None => "None" } }, just == "mcp-aegis", html! {
 				@if let Some((_, ends)) = access { p { "Until " b { (ends.split('T').next().unwrap_or_default()) } ". " (state(agent, "aegis", true)) } }
@@ -193,7 +201,7 @@ fn show(agent: &Agent, servers: &Servers, reported: Option<&Reported>, aegis: &A
 					p { "With " b { "Can edit" } ", whoever may message this agent can have it change everybody's instructions. Aegis records what it does under its own name. Access lasts 90 days at most." }
 					button { @if access.is_some() { "Replace access" } @else { "Give access" } }
 				}
-				@if access.is_some() { (remove("aegis", "End access", format!("End the access of {} to Aegis?", agent.name))) }
+				@if access.is_some() { (remove(agent, "aegis", "End access", format!("End the access of {} to Aegis?", agent.name))) }
 				(did(just, "mcp-aegis", "Access given"))
 			}))
 		}
@@ -221,12 +229,12 @@ mod tests {
 		let mut agent = Agent { name: "a".into(), online: true, mcp_id: "2".into(), mcp: ("2".into(), [("mine".to_string(), String::new()), ("given".into(), "answered <401>".into())].into()), mcp_on: vec!["given".into()], ..Agent::default() };
 		let delivered = |name: &str| Delivered { name: name.into(), what: "npx <i>".into() };
 		let reported = Reported { servers: vec![delivered("given"), delivered("off"), delivered("mine")], ..Reported::default() };
-		let page = |agent: &Agent| show(agent, &servers, Some(&reported), &Aegis { server: "https://aegis.example".into(), ..Aegis::default() }, "").into_string();
+		let page = |agent: &Agent| show(agent, &servers, Some(&reported), "").into_string();
 		let now = page(&agent);
 		for part in ["With KEY", "run &lt;b&gt;", "npx &lt;i&gt;", "Works", "answered &lt;401&gt;", "value=\"given\" checked", "value=\"off\">", "1 of 2 has a problem", "/mcp-remove"] {
 			assert!(now.contains(part), "{part}");
 		}
-		assert!(!now.contains("s3cret") && !now.contains("value=\"mine\" checked") && !now.contains("Access to Aegis"));
+		assert!(!now.contains("s3cret") && !now.contains("value=\"mine\" checked"));
 		// What was checked before the last change says nothing.
 		agent.mcp.0 = "1".into();
 		assert!(page(&agent).contains("Checking…") && !page(&agent).contains("problem"));
@@ -240,7 +248,7 @@ mod tests {
 		let catalog = aegis::Catalog { roles: Default::default(), teams: Default::default(), users: vec![user], repos: Ok(vec![]) };
 		let aegis = Aegis { at: 0, server: "https://aegis.example".into(), catalog: Ok(catalog) };
 		let mut agent = Agent { name: "a".into(), aegis_user: "7".into(), aegis_own: aegis.server.clone(), ..Agent::default() };
-		let page = |agent: &Agent, servers| show(agent, &servers, None, &aegis, "").into_string();
+		let page = |agent: &Agent, servers| access(agent, &servers, &aegis, "").into_string();
 		let own = page(&agent, Servers::default());
 		assert!(own.contains("value=\"collaborator\" required checked") && own.contains("value=\"editor\"") && own.contains("Give access"));
 		let given = Server { token: Some(("editor".into(), "2027-03-28T10:00:00Z".into())), ..server("aegis-mcp", "AEGIS_TOKEN", "aegt_s3cret") };
