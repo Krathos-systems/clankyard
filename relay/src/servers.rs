@@ -1,4 +1,4 @@
-//! MCP servers that run in an agent's own container. Aegis delivers them, and each is switched on here. Two more kinds are kept in
+//! MCP servers that run in an agent's own container. Aegis or a repository brings them, and each is switched on here. Two more kinds are kept in
 //! OpenBao: Aegis itself, with a token that the relay made, and what was added here until 2026-12-28, which can only be removed.
 //!
 //! The container gets their keys, so the agent can read them.
@@ -51,7 +51,7 @@ pub async fn forget(agent: &str) -> Result<()> {
 	bao::remove(&path(agent)).await
 }
 
-/// What the container asks for: the servers added here, and which ones of Aegis it may start.
+/// What the container asks for: the servers added here, and which ones of Aegis and its repositories it may start.
 pub async fn wanted(agent: &Agent) -> Result<Value> {
 	let own: BTreeMap<_, _> = load(&agent.name).await?.0.iter().map(|(name, s)| (name.clone(), s.config())).collect();
 	Ok(json!({ "id": agent.mcp_id, "own": own, "on": agent.mcp_on }))
@@ -152,9 +152,9 @@ fn show(agent: &Agent, servers: &Servers, reported: Option<&Reported>, aegis: &A
 	};
 	html! {
 		(fold("MCP servers", value(agent), broken || ["mcp-on", "mcp-look"].contains(&just) || (just == "mcp-remove" && access.is_none()), html! {
-			@if delivered.is_empty() { p { "Aegis delivers no servers to this agent. Add them there, for its role or its repositories." } }
+			@if delivered.is_empty() { p { "No servers from Aegis or from this agent's repositories. Add them in Aegis, or in a repository's own MCP file." } }
 			@else {
-				(at_once(&on_agent(agent, "mcp-on"), "From Aegis", just, html! {
+				(at_once(&on_agent(agent, "mcp-on"), "From Aegis and its repositories", just, html! {
 					div.rows {
 						@for s in &delivered {
 							@let on = agent.mcp_on.contains(&s.name);

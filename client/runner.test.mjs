@@ -163,18 +163,20 @@ test("the context is what Claude reads, without what a link points to elsewhere"
 	assert.deepEqual(context(`${home}/none`, `${home}/none`), { files: [], left_out: [] });
 });
 
-test("servers come from Aegis, and not from what a repository has itself", async (t) => {
+test("servers come from Aegis and from what a repository has itself, and Aegis goes first", async (t) => {
 	const home = mkdtempSync(`${tmpdir()}/clankyard-`), work = `${home}/work`;
 	t.after(() => rmSync(home, { recursive: true }));
 	const servers = (...names) => JSON.stringify({ mcpServers: Object.fromEntries(names.map((n) => [n, { command: n }])) });
+	const both = (command) => JSON.stringify({ mcpServers: { [command]: { command }, everywhere: { command }, both: { command } } });
 	writeFileSync(`${home}/.claude.json`, servers("everywhere", "clankyard", "bad name"));
-	for (const [repo, name] of [["a/given", "given"], ["a/own", "own"]]) {
+	for (const [repo, name] of [["a/own", "own"], ["b/given", "given"]]) {
 		mkdirSync(`${work}/${repo}`, { recursive: true });
 		await run("git", ["init", "-q", `${work}/${repo}`]);
-		writeFileSync(`${work}/${repo}/.mcp.json`, servers(name, "everywhere"));
+		writeFileSync(`${work}/${repo}/.mcp.json`, both(name));
 	}
 	await run("git", ["-C", `${work}/a/own`, "add", ".mcp.json"]);
-	assert.deepEqual(Object.keys(await delivered(home, work)), ["everywhere", "given"]);
+	const found = await delivered(home, work);
+	assert.deepEqual(Object.fromEntries(Object.entries(found).map(([name, s]) => [name, s.command])), { everywhere: "everywhere", given: "given", both: "given", own: "own" });
 	assert.deepEqual(await delivered(`${home}/none`, `${home}/none`), {});
 });
 

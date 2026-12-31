@@ -289,7 +289,7 @@ pub struct Reported {
 	/// Names of files that were cut or did not fit.
 	#[serde(default)]
 	pub left_out: Vec<String>,
-	/// MCP servers that Aegis delivered there, started or not.
+	/// MCP servers from Aegis and its repositories, started or not.
 	#[serde(default)]
 	pub servers: Vec<Delivered>,
 	/// Every server that should run, with what is wrong or "". For the list with this number.
