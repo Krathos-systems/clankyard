@@ -389,6 +389,8 @@ pub struct Agent {
 	pub sign_error: String,
 	/// The harnesses with a login of their own in its container. None when that is from before it said so.
 	pub signed_in: Option<Vec<String>>,
+	/// Its container has a Claude token from its install. A login of its own goes before it.
+	pub given: bool,
 	/// What its container can run. Empty when that is from before there was a choice.
 	pub harnesses: Vec<String>,
 	/// The runner fetches its instructions again when this changes. "" when nobody wrote any here.
@@ -552,6 +554,8 @@ pub struct Poll {
 	/// None from an older client.
 	#[serde(rename = "signedIn")]
 	pub signed_in: Option<Vec<String>>,
+	#[serde(default)]
+	pub given: bool,
 	#[serde(default, rename = "signsIn")]
 	pub signs_in: Vec<String>,
 	/// What the turn did since the last heartbeat.
@@ -736,6 +740,7 @@ impl Yard {
 			signs_in: serde_json::from_str(&take("signsIn")).unwrap_or_default(),
 			sign_error: take("signError"),
 			signed_in: serde_json::from_str(&take("signedIn")).ok(),
+			given: take("given") == "1",
 			harnesses: serde_json::from_str(&take("harnesses")).unwrap_or_default(),
 			instructions_id: take("instructionsId"),
 			turn_at: take("turnAt").parse().unwrap_or(0),
@@ -1596,7 +1601,7 @@ impl Yard {
 		if let Some(signed_in) = &p.signed_in {
 			let known: Vec<_> = signed_in.iter().filter(|h| harness(h).is_some()).collect();
 			let can: Vec<_> = p.signs_in.iter().filter(|h| harness(h).is_some()).collect();
-			self.set(name, &[("signedIn", &serde_json::to_string(&known)?), ("signsIn", &serde_json::to_string(&can)?)]).await?;
+			self.set(name, &[("signedIn", &serde_json::to_string(&known)?), ("signsIn", &serde_json::to_string(&can)?), ("given", if p.given { "1" } else { "" })]).await?;
 		}
 		// Not its turn to sync yet: it hears its old number, and goes on working.
 		let due = !before.off && !before.sync_waits();

@@ -371,6 +371,7 @@ echo "token=$CLAUDE_CODE_OAUTH_TOKEN connectors=$ENABLE_CLAUDEAI_MCP_SERVERS" >>
 	const open = "https://claude.ai/oauth/authorize?z-1_a";
 	assert.deepEqual(said, [{ id: "1", url: open }, { id: "1", done: true, error: "The login did not finish. Couldn't log in: wrong" }, { id: "2", url: open }, { id: "2", done: true, error: "" }, { id: "3", done: true, error: "" }]);
 	assert.equal(readFileSync(log, "utf8"), "token= connectors=false\ntoken=its own connectors=\n");
+	assert.deepEqual([polled[0].signedIn, polled[0].given], [[], true], "the page hears of the token, not what it is");
 	assert.deepEqual([polled[0].signsIn, polled[2].signedIn, polled[2].account, polled[4].signedIn, polled[4].account], [["claude-code"], ["claude-code"], "sam@example.com", [], ""]);
 });
 

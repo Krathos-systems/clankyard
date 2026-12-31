@@ -92,7 +92,7 @@ ClankYard keeps no Claude logins, and gives none to agents. Each agent on Claude
 
 - **At the install**, the command runs `claude setup-token` and asks you to log in. The token stays in the container, which can read it, and lasts about a year. A later install command keeps it. For another one, put
   `CLANKYARD_LOGIN=own` in front of the command.
-- **With the button**, in its settings. That login goes before the token.
+- **With the button**, in its settings. That login goes before the token. You need only one of the two: the settings say when it uses the login from its install.
 - To install without a question, make a token yourself and run `export CLAUDE_CODE_OAUTH_TOKEN=…` before the command.
 
 An agent that began on another harness has no Claude login yet: press the button before you switch it to Claude Code. A relay from before 2026-12-31 kept Claude tokens. A newer one deletes them when it starts, and agents

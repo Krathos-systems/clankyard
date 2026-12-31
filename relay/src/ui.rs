@@ -1140,6 +1140,7 @@ fn sign_in_state(a: &Agent) -> Html {
 			"out" => "Logging out…",
 			_ if !a.sign_error.is_empty() => { span.error { (a.sign_error) } }
 			_ if own_login(a) => { (done("")) " Logged in with " (account_kind(a)) ", in its container" @if a.harness == HARNESSES[0].id && !a.account.is_empty() { ": " (a.account) } }
+			_ if install_login(a) => { (done("")) " Uses the Claude login from its install" }
 			_ => { "Not logged in with " (account_kind(a)) }
 		}
 	})
@@ -1147,6 +1148,10 @@ fn sign_in_state(a: &Agent) -> Html {
 /// Its container has a login for the harness it runs on. That goes before every other.
 fn own_login(a: &Agent) -> bool {
 	a.signed_in.as_ref().is_some_and(|s| s.contains(&a.harness))
+}
+/// It runs on the token from its install. That is in the container's environment, so nothing here can log it out.
+fn install_login(a: &Agent) -> bool {
+	a.given && a.harness == HARNESSES[0].id && !own_login(a)
 }
 /// Whose login it uses.
 fn login_of(a: &Agent, view: &View, just: &str) -> Html {
@@ -1185,8 +1190,9 @@ fn login_of(a: &Agent, view: &View, just: &str) -> Html {
 				(post(a, "sign-out", "", None, html! { "Cancel or log out" }))
 			} @else {
 				@if own && !claude { p { "It uses that account, not the one chosen above." } }
-				(post(a, "sign-in", if own { "" } else { "solid" }, None, html! { @if own { "Log in again" } @else { "Log in with " (account_kind(a)) } }))
+				(post(a, "sign-in", if own || install_login(a) { "" } else { "solid" }, None, html! { @if own { "Log in again" } @else if install_login(a) { "Use another Claude login" } @else { "Log in with " (account_kind(a)) } }))
 				@if own { (post(a, "sign-out", "", Some(format!("Log {} out of {}? It then uses {}.", a.name, account_kind(a), if claude { "the token from its install, if it has one" } else { "the account chosen above" })), html! { "Log out" })) }
+				@else if install_login(a) { p { "You do not need another. One from here goes before the one from its install, and stays in its container, where " (a.name) " can read it." } }
 				@else { p { "For a subscription of your own, for this agent only. The login stays in its container, and " (a.name) " can read it." } }
 			}
 		} @else if a.last_seen > 0 && (claude || a.harness == "codex") {
@@ -2085,6 +2091,10 @@ mod tests {
 		let claude = |sign_in: &str, url: &str| shown(Agent { harness: "claude-code".into(), sign_in: sign_in.into(), sign_url: url.into(), ..codex("", Some(&[])) });
 		assert!(claude("", "").contains("Log in with Claude") && !claude("", "").contains("ChatGPT") && !claude("", "").contains("name=\"code\""));
 		assert!(!claude("", "").contains("name=\"account\"") && !claude("", "").contains("chosen above"));
+		let given = |harness: &str, signed_in: &[&str]| shown(Agent { harness: harness.into(), given: true, ..codex("", Some(signed_in)) });
+		let install = given("claude-code", &[]);
+		assert!(install.contains("login from its install") && install.contains("Use another Claude login") && !install.contains("Not logged in") && !install.contains("/sign-out\""));
+		assert!(given("claude-code", &["claude-code"]).contains("Logged in with Claude") && given("codex", &[]).contains("Not logged in with ChatGPT"));
 		assert!(claude("in", "https://claude.ai/oauth/authorize?x").contains("href=\"https://claude.ai/oauth/authorize?x\"") && claude("in", "").contains("name=\"code\""));
 		let login = Login { token: "SECRET".into(), at: 5, ..Login::default() };
 		let page = own_logins(&[(&HARNESSES[1], Some(login))], "").into_string();
