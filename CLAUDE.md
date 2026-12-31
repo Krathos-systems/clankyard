@@ -39,14 +39,14 @@ The pictures and films in `docs/images/` show made-up agents. `banner.svg` draws
 
 - **The relay is Rust, the runner is JavaScript.** The user asked for Rust on 2026-12-25; the relay was JavaScript before. The runner sits
   beside Claude Code in an image that has Node anyway. ClankYard's MCP tools need so little of MCP that `mcp.rs` is written by hand.
-- **MCP servers run in the agent's container** (`servers.rs`), decided by the user on 2026-12-26 after a bridge beside the relay seemed clunky. Since 2026-12-28 they come from Aegis
-  only: the form to add one and the gateway for keys that an agent must not see (`tools.rs`, `mock-gateway/`) are gone, and are in git before that day. The runner writes one file, and the harness starts what is in it and nothing else: `--strict-mcp-config` for a
+- **MCP servers run in the agent's container** (`servers.rs`), decided by the user on 2026-12-26 after a bridge beside the relay seemed clunky. Since 2026-12-28 they come from Aegis,
+  and since 2026-12-31 also from the repositories: the form to add one and the gateway for keys that an agent must not see (`tools.rs`, `mock-gateway/`) are gone, and are in git before that day. The runner writes one file, and the harness starts what is in it and nothing else: `--strict-mcp-config` for a
   responder on Claude Code, `managed-mcp.json` for a session, and for the others the file in their own folder.
 - **A managed `PreToolUse` hook allows `mcp__*`**, because Claude Code takes no such wildcard as an allow rule (2.1.358). Which servers there are is the rule.
 - **The relay makes accounts through Aegis's API, not with the tools of `aegis-mcp`** (2026-12-28). Those give a new key to the model, so it ends up in a conversation and in the steps.
 - **`aegisOwn` is the address of the Aegis that made the account, not a yes or no.** Ids start at 1 on every server, so after a new connection the relay could change or delete somebody else's.
 - **Aegis has no call that only ends a token**, so `end_token` asks for a new one and drops it.
-- **Aegis's servers start off, and a tracked `.mcp.json` is never used**: whoever can push to that repository would choose what runs here.
+- **Servers from Aegis and from a tracked `.mcp.json` start off** (tracked ones are used since 2026-12-31, decided by the user). A switch goes by name, so whoever can push to that repository can change what a server that is on runs here.
 - **No toolchain on the host or in the CI image.** The Dockerfile and `test.yml` each bring their own Rust.
 - **`epoch` and `reload` are text, not numbers.** The runner compares them with what it kept on disk.
 - **`claude -p --resume` for each batch, not Claude Code's channels.** Channels are a research preview, are ignored under

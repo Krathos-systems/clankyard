@@ -172,7 +172,7 @@ async function settings(file) {
 	}
 }
 
-/** The MCP servers that Aegis put here for a harness, by name, in Claude Code's form. A file that git tracks is the repository's own, and is not used. */
+/** The MCP servers for a harness from Aegis and from the repositories, by name, in Claude Code's form. Of two with one name, a file that git tracks loses: whoever can push may have written it. */
 export async function delivered(home, work, harness = DEFAULT_HARNESS) {
 	const { mcp } = harnesses[harness], found = {};
 	const add = async (file) => {
@@ -185,7 +185,12 @@ export async function delivered(home, work, harness = DEFAULT_HARNESS) {
 		}
 	};
 	await add(`${home}/${mcp.home}`);
-	for (const dir of clones(work)) if ((await run("git", ["-C", dir, "ls-files", "--error-unmatch", mcp.repo])).code === 1) await add(`${dir}/${mcp.repo}`);
+	const tracked = [];
+	for (const dir of clones(work)) {
+		if ((await run("git", ["-C", dir, "ls-files", "--error-unmatch", mcp.repo])).code === 1) await add(`${dir}/${mcp.repo}`);
+		else tracked.push(dir);
+	}
+	for (const dir of tracked) await add(`${dir}/${mcp.repo}`);
 	return found;
 }
 
@@ -431,7 +436,7 @@ async function main() {
 		while (await tell({ done: true, error }).then(() => false, () => true)) await sleep(POLL_MS);
 	}
 
-	/** Decides which servers the harness starts: ClankYard, the ones added on the page, and those of Aegis that are switched on there. */
+	/** Decides which servers the harness starts: ClankYard, the ones added on the page, and those of Aegis and the repositories that are switched on there. */
 	async function writeServers() {
 		const harness = state.harness ?? DEFAULT_HARNESS;
 		found = await delivered(process.env.HOME, "/work", harness);

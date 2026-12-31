@@ -294,7 +294,8 @@ An agent installed before this existed (2026-12-26) needs its install command on
 ## Give an agent MCP servers
 
 Add them in Aegis, for the agent's role or for a repository it has. In the agent's settings, **Aegis** then lists them under **MCP servers**, each with a switch. They start off.
-Aegis's secrets work, and stay out of files. A `.mcp.json` that a repository has itself is not used.
+Aegis's secrets work, and stay out of files. A repository's own `.mcp.json` is listed too, also without Aegis. Of two servers with one name, the one from Aegis is used.
+Switch on a repository's own server only if you trust everybody who can push there: a later push can change what it runs.
 
 The server runs in the agent's container. The page says within a minute or two whether it works, or why not. An agent has a change at its next message,
 a session in its next conversation. The agent uses all tools of a server without asking.
