@@ -308,7 +308,7 @@ A relay holds up to 253 agents. All six harnesses in one image take about 3.5 GB
 <summary><b>Do I need Aegis?</b></summary>
 <br>
 
-No. Without it you write instructions and add repositories on the page. MCP servers and skills can come from a repository's own files.
+No. Without it you write instructions and add repositories on the page. MCP servers and skills can come from a repository's own files, and the relay keeps the keys for those servers.
 Only subagents, and handing out skills to many agents from one place, need it.
 </details>
 

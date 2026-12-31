@@ -879,7 +879,7 @@ pub fn shows_aegis(view: &View) -> bool {
 pub fn live(view: &View, aegis: &Aegis) -> Html {
 	html! { (list(view)) (guide(view)) @if let Some(a) = &view.agent { (status(a)) } @if is_site(view) { (site(view, aegis)) } @else { (thread(view)) }
 		@if let (true, Some(a)) = (view.user.admin, &view.agent) {
-			(instructions(a)) (reach_value(a, view)) (people_value(a)) (aegis_value(a, aegis)) (aegis_why(a)) (git::value(a)) (git::why(a)) (servers::value(a)) (servers::states(a)) (servers::names(a)) (sign_in_state(a))
+			(instructions(a)) (reach_value(a, view)) (people_value(a)) (aegis_value(a, aegis)) (aegis_why(a)) (git::value(a)) (git::why(a)) (servers::states(a)) (servers::names(a)) (sign_in_state(a))
 		}
 	}
 }
@@ -913,7 +913,7 @@ fn guide(view: &View) -> Html {
 			("Send your first message", if busy { format!("{name} has your message. Its answer appears in the chat.") } else { format!("{name} is connected. Say hello, or ask what it sees in your project.") }, to, at)
 		}
 		5 => ("Look at the Construction Site", "Here you see all your agents at once: what they do and who may message whom. Press Settings on a card to change that agent.".into(), SITE.into(), if here == SITE { ".card .does .button" } else { "#list [href=\"/site\"]" }.into()),
-		_ => ("Connect Aegis, if you use it", "Your yard works. Aegis can give many agents their instructions and skills from one place.".into(), "/aegis".into(), setting("/aegis", "#all-aegis")),
+		_ => ("Connect Aegis, if you use it", "This is optional. Aegis can give many agents their instructions and skills from one place.".into(), "/aegis".into(), setting("/aegis", "#all-aegis")),
 	};
 	let last = step + 1 == GUIDE_STEPS;
 	let go = |step: &str, class: &str, label: &str| html! { form.quick[label == "Close"] method="post" action="/guide" { input type="hidden" name="step" value=(step); button class=(class) { (label) } } };

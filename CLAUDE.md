@@ -42,6 +42,8 @@ The pictures and films in `docs/images/` show made-up agents. `banner.svg` draws
 - **MCP servers run in the agent's container** (`servers.rs`), decided by the user on 2026-12-26 after a bridge beside the relay seemed clunky. Since 2026-12-28 they come from Aegis,
   and since 2026-12-31 also from the repositories: the form to add one and the gateway for keys that an agent must not see (`tools.rs`, `mock-gateway/`) are gone, and are in git before that day. The runner writes one file, and the harness starts what is in it and nothing else: `--strict-mcp-config` for a
   responder on Claude Code, `managed-mcp.json` for a session, and for the others the file in their own folder.
+- **An agent has keys for its MCP files** (`mcp_keys`, the user, 2026-12-31), because without Aegis a repository's file was the only place for one. Only values are kept: the form to add a server stays gone. The runner fills them in (`fill`),
+  only in servers that are on, so all harnesses take the same `${NAME}`. Any server that is on can ask for any of them, and the page says so. An orchestrator can switch servers on, but never reads or sets a key.
 - **A managed `PreToolUse` hook allows `mcp__*`**, because Claude Code takes no such wildcard as an allow rule (2.1.358). Which servers there are is the rule.
 - **The relay makes accounts through Aegis's API, not with the tools of `aegis-mcp`** (2026-12-28). Those give a new key to the model, so it ends up in a conversation and in the steps.
 - **`aegisOwn` is the address of the Aegis that made the account, not a yes or no.** Ids start at 1 on every server, so after a new connection the relay could change or delete somebody else's.

@@ -298,8 +298,31 @@ An agent installed before this existed (2026-12-26) needs its install command on
 
 ## Give an agent MCP servers
 
-Add them in Aegis, for the agent's role or for a repository it has. The agent's settings then list them under **MCP servers**, each with a switch. They start off.
-Aegis's secrets work, and stay out of files. A repository's own `.mcp.json` is listed too, also without Aegis. Of two servers with one name, the one from Aegis is used.
+They come from a repository the agent has, or from Aegis. The agent's settings list them under **MCP servers**, each with a switch. They start off.
+
+**From a repository:** commit the MCP file of the agent's harness there.
+
+| Harness | File |
+|---|---|
+| Claude Code, Copilot | `.mcp.json` |
+| Codex | `.codex/config.toml` |
+| Grok Build | `.cursor/mcp.json` |
+| Antigravity | `.agents/mcp_config.json` |
+| Pi | `.pi/mcp.json` |
+
+Never put a key in that file. Refer to it by a name:
+
+```json
+{ "mcpServers": { "github": { "type": "http", "url": "https://api.githubcopilot.com/mcp/", "headers": { "Authorization": "Bearer ${GITHUB_TOKEN}" } } } }
+```
+
+Then add `GITHUB_TOKEN` under **MCP servers**, **Keys**. Until then the page says "Add the key GITHUB_TOKEN" beside a server that is on. `${NAME:-default}` has a value for when there is no such key. Each agent has its own keys.
+The relay keeps them in OpenBao, and the page never shows them again.
+
+Every server that is on can ask for every key of that agent. So whoever can push to that repository could have a key sent somewhere else: give an agent only keys that may do little.
+
+**From Aegis:** add them there, for the agent's role or for a repository it has. Aegis's secrets work, and stay out of files. Of two servers with one name, the one from Aegis is used.
+
 Switch on a repository's own server only if you trust everybody who can push there: a later push can change what it runs.
 
 The server runs in the agent's container. The page says within a minute or two whether it works, or why not. An agent has a change at its next message,

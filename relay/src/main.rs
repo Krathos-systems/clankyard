@@ -998,7 +998,7 @@ mod tests {
 		for path in ["/guide", "/site/sync", "/category/members", "/category/rename", "/category/talk", "/category/repos", "/category/sync", "/category/on", "/category/off", "/category/delete", "/agents/other/send", "/agents/other/stop", "/agents", "/category/add", "/aegis", "/logins/codex", "/logins/codex/remove", "/account/logins/codex", "/account/logins/codex/remove", "/git", "/git/key", "/git/remove", "/people", "/people/ana/password", "/people/ana/remove", "/people/ana/agents", "/people/ana/role"] {
 			assert!(!open(Method::POST, path), "{path}");
 		}
-		for action in ["instructions", "git-add", "peers", "link", "promote", "demote", "people", "describe", "group", "forget", "archive", "reload", "invite", "clear", "delete-todo", "harness", "account", "sign-in", "sign-in-code", "sign-out", "fresh", "context", "aegis-key", "aegis-account", "aegis-renew", "aegis-look", "revoke", "on", "off", "git", "git-repos", "git-new-key", "git-key", "git-look", "git-off", "mcp-aegis", "mcp-remove", "mcp-on", "mcp-look"] {
+		for action in ["instructions", "git-add", "peers", "link", "promote", "demote", "people", "describe", "group", "forget", "archive", "reload", "invite", "clear", "delete-todo", "harness", "account", "sign-in", "sign-in-code", "sign-out", "fresh", "context", "aegis-key", "aegis-account", "aegis-renew", "aegis-look", "revoke", "on", "off", "git", "git-repos", "git-new-key", "git-key", "git-look", "git-off", "mcp-aegis", "mcp-remove", "mcp-key", "mcp-key-remove", "mcp-on", "mcp-look"] {
 			assert!(!open(Method::POST, &format!("/agents/mine/{action}")), "{action}");
 		}
 	}

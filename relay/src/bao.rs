@@ -1,5 +1,5 @@
 //! Secrets in OpenBao, under radio/, the name from before ClankYard: the WireGuard private and preshared keys, the Aegis token, the SSH key and the login for each harness that agents share, and each agent's Aegis and SSH key.
-use std::env::var;
+use std::{collections::BTreeMap, env::var};
 
 use anyhow::{Result, ensure};
 use reqwest::{Method, StatusCode};
@@ -24,6 +24,9 @@ pub struct AgentSecrets {
 	pub aegis_key: Option<String>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub ssh_key: Option<String>,
+	/// What MCP files may refer to, by name.
+	#[serde(skip_serializing_if = "BTreeMap::is_empty")]
+	pub mcp_keys: BTreeMap<String, String>,
 }
 
 /// What agents sign in to a harness with. Pi takes a provider with its key, or the address of a server with models.

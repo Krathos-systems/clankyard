@@ -1,5 +1,6 @@
 //! MCP servers that run in an agent's own container. Aegis or a repository brings them, and each is switched on here. Two more kinds are kept in
 //! OpenBao: Aegis itself, with a token that the relay made, and what was added here until 2026-12-28, which can only be removed.
+//! An MCP file can refer to a key as `${NAME}`. Those are kept with the agent's other secrets, and the runner fills them in.
 //!
 //! The container gets their keys, so the agent can read them.
 use std::collections::BTreeMap;
@@ -13,7 +14,7 @@ use crate::{
 	Form, aegis, bao,
 	yard::{Agent, Yard, Reported, now, refuse},
 	own_account,
-	ui::{Aegis, TEAM, at_once, choice, did, fold, live_part, on_agent, post, tag},
+	ui::{Aegis, TEAM, at_once, choice, did, fold, live_part, on_agent, post, saved, tag},
 };
 
 /// Kept in OpenBao, under `servers/<agent>`.
@@ -41,6 +42,23 @@ impl Server {
 	}
 }
 
+const MAX_KEYS: usize = 50;
+/// The name and value of a key for MCP files, or why not.
+fn key(name: &str, value: &str) -> Result<(String, String)> {
+	let (name, value) = (name.trim(), value.trim());
+	if name.len() > 64 || name.starts_with(|c: char| c.is_ascii_digit()) || name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+		refuse!("The name of a key has only letters, digits and _, such as GITHUB_TOKEN.");
+	}
+	// A harness would fill in a reference once more, and Pi runs what begins with "!" as a command.
+	if value.is_empty() || value.len() > 4096 || value.contains(char::is_control) || value.contains("${") || value.starts_with('!') {
+		refuse!("That value cannot be used: it must be one line of at most 4,096 bytes, without ${{ in it and without ! at the start.");
+	}
+	Ok((name.into(), value.into()))
+}
+async fn secrets(agent: &str) -> Result<bao::AgentSecrets> {
+	Ok(bao::get(&format!("agents/{agent}")).await?.unwrap_or_default())
+}
+
 fn path(agent: &str) -> String {
 	format!("servers/{agent}")
 }
@@ -51,10 +69,10 @@ pub async fn forget(agent: &str) -> Result<()> {
 	bao::remove(&path(agent)).await
 }
 
-/// What the container asks for: the servers added here, and which ones of Aegis and its repositories it may start.
+/// What the container asks for: the servers added here, which ones of Aegis and its repositories it may start, and the keys for those.
 pub async fn wanted(agent: &Agent) -> Result<Value> {
 	let own: BTreeMap<_, _> = load(&agent.name).await?.0.iter().map(|(name, s)| (name.clone(), s.config())).collect();
-	Ok(json!({ "id": agent.mcp_id, "own": own, "on": agent.mcp_on }))
+	Ok(json!({ "id": agent.mcp_id, "own": own, "on": agent.mcp_on, "keys": secrets(&agent.name).await?.mcp_keys }))
 }
 
 fn is_address(run: &str) -> bool {
@@ -87,6 +105,20 @@ pub async fn act(yard: &Yard, name: &str, action: &str, form: &Form) -> Result<b
 			}
 			bao::put(&path(name), &servers).await?;
 		}
+		"mcp-key" => {
+			let (key, value) = key(form.get("name"), form.get("value"))?;
+			let mut kept = secrets(name).await?;
+			kept.mcp_keys.insert(key, value);
+			if kept.mcp_keys.len() > MAX_KEYS {
+				refuse!("An agent has at most {MAX_KEYS} keys.");
+			}
+			bao::put(&format!("agents/{name}"), &kept).await?;
+		}
+		"mcp-key-remove" => {
+			let mut kept = secrets(name).await?;
+			kept.mcp_keys.remove(form.get("name"));
+			bao::put(&format!("agents/{name}"), &kept).await?;
+		}
 		"mcp-on" => agent.mcp_on = form.all("on"),
 		"mcp-look" => {}
 		_ => return Ok(false),
@@ -102,7 +134,8 @@ pub async fn switch(yard: &Yard, name: &str, on: &[String]) -> Result<()> {
 /// Its servers, and its access to Aegis, which stands elsewhere on the page.
 pub async fn sections(agent: &Agent, reported: Option<&Reported>, aegis: &Aegis, just: &str) -> Result<(Html, Html)> {
 	let servers = load(&agent.name).await?;
-	Ok((show(agent, &servers, reported, just), access(agent, &servers, aegis, just)))
+	let keys: Vec<_> = secrets(&agent.name).await?.mcp_keys.into_keys().collect();
+	Ok((html! { (show(agent, &servers, reported, just)) (keys_of(agent, &keys, just)) }, access(agent, &servers, aegis, just)))
 }
 
 /// How the servers of this agent do, or None while its container has not checked the newest list.
@@ -110,17 +143,6 @@ pub fn checked(agent: &Agent) -> Option<&BTreeMap<String, String>> {
 	(agent.mcp.0 == agent.mcp_id).then_some(&agent.mcp.1)
 }
 const UNCHECKED: [&str; 2] = ["Not checked: offline", "Checking…"];
-/// shortcut: a new server is only in here after its first check. The names of all of them are in OpenBao, too slow for every refresh.
-pub fn value(agent: &Agent) -> Html {
-	let Some(all) = checked(agent) else { return live_part("mcp", &agent.name, html! { (UNCHECKED[usize::from(agent.online)]) }) };
-	let names = all.keys().cloned().collect::<Vec<_>>().join(", ");
-	let broken = all.values().filter(|why| !why.is_empty()).count();
-	live_part("mcp", &agent.name, html! {
-		@if all.is_empty() { "None" }
-		@else if broken == 0 { span title=(names) { (names) } }
-		@else { span.error title=(names) { (broken) " of " (all.len()) @if broken == 1 { " has a problem" } @else { " have a problem" } } }
-	})
-}
 fn state(agent: &Agent, name: &str, on: bool) -> Html {
 	live_part("mcp-state", &format!("{}/{name}", agent.name), html! {
 		@if on {
@@ -162,7 +184,6 @@ fn show(agent: &Agent, servers: &Servers, reported: Option<&Reported>, just: &st
 		(names(agent))
 		@if delivered.is_empty() { p { "No servers yet. They come from the MCP file of a repository this agent has, or from Aegis." } }
 		@else {
-			p { (value(agent)) }
 			(at_once(&on_agent(agent, "mcp-on"), "From its repositories and Aegis", just, html! {
 				div.rows {
 					@for s in &delivered {
@@ -187,6 +208,33 @@ fn show(agent: &Agent, servers: &Servers, reported: Option<&Reported>, just: &st
 		(did(just, "mcp-remove", "Removed"))
 		@if !delivered.is_empty() || !old.is_empty() { div.stack { (post(agent, "mcp-look", "", None, html! { "Check again" })) (did(just, "mcp-look", "Asked")) } }
 	}
+}
+
+/// Only their names: a value never comes back to the page.
+fn keys_of(agent: &Agent, keys: &[String], just: &str) -> Html {
+	fold("Keys", html! { @if keys.is_empty() { "None" } @else { (keys.join(", ")) } }, just.starts_with("mcp-key"), html! {
+		p { "An MCP file can ask for one as " code { "${NAME}" } ", so the key itself stays out of the repository." }
+		@if !keys.is_empty() {
+			ul.servers {
+				@for name in keys {
+					li {
+						div { b { (name) } }
+						form method="post" action=(on_agent(agent, "mcp-key-remove")) data-confirm={ "Remove " (name) "? Servers that ask for it stop working." } {
+							input type="hidden" name="name" value=(name);
+							button aria-label={ "Remove " (name) } { "Remove" }
+						}
+					}
+				}
+			}
+		}
+		form method="post" action=(on_agent(agent, "mcp-key")) {
+			label { "Name" input name="name" required maxlength="64" pattern="[A-Za-z_][A-Za-z0-9_]*" autocomplete="off" spellcheck="false" placeholder="GITHUB_TOKEN"; }
+			label { "Value" input type="password" name="value" required maxlength="4096" autocomplete="off"; }
+			button { "Save key" }
+		}
+		(saved(just, "mcp-key")) (did(just, "mcp-key-remove", "Removed"))
+		p { "The same name again replaces it. The agent can read its keys, and every server that is on can ask for each of them. So whoever can push to a repository with such a server can get them too." }
+	})
 }
 
 fn access(agent: &Agent, servers: &Servers, aegis: &Aegis, just: &str) -> Html {
@@ -231,13 +279,26 @@ mod tests {
 		let reported = Reported { servers: vec![delivered("given"), delivered("off"), delivered("mine")], ..Reported::default() };
 		let page = |agent: &Agent| show(agent, &servers, Some(&reported), "").into_string();
 		let now = page(&agent);
-		for part in ["With KEY", "run &lt;b&gt;", "npx &lt;i&gt;", "Works", "answered &lt;401&gt;", "value=\"given\" checked", "value=\"off\">", "1 of 2 has a problem", "/mcp-remove"] {
+		for part in ["With KEY", "run &lt;b&gt;", "npx &lt;i&gt;", "Works", "answered &lt;401&gt;", "value=\"given\" checked", "value=\"off\">", "/mcp-remove"] {
 			assert!(now.contains(part), "{part}");
 		}
 		assert!(!now.contains("s3cret") && !now.contains("value=\"mine\" checked"));
 		// What was checked before the last change says nothing.
 		agent.mcp.0 = "1".into();
-		assert!(page(&agent).contains("Checking…") && !page(&agent).contains("problem"));
+		assert!(page(&agent).contains("Checking…") && !page(&agent).contains("answered"));
+	}
+
+	#[test]
+	fn a_key_for_an_mcp_file_has_a_plain_name_and_never_shows() {
+		assert_eq!(key(" GITHUB_TOKEN ", " a$&\"b ").unwrap(), ("GITHUB_TOKEN".into(), "a$&\"b".into()));
+		for (name, value) in [("", "x"), ("1A", "x"), ("A-B", "x"), ("A}", "x"), ("É", "x"), (&*"A".repeat(65), "x"), ("A", " "), ("A", "a\nb"), ("A", "a${B}"), ("A", "!ls"), ("A", &*"x".repeat(4097))] {
+			assert!(key(name, value).is_err(), "{name} {value}");
+		}
+		let kept = bao::AgentSecrets { mcp_keys: [("KEY".to_string(), "s3cret".to_string())].into(), ..Default::default() };
+		assert_eq!(serde_json::to_value(&kept).unwrap(), json!({ "mcpKeys": { "KEY": "s3cret" } }));
+		assert_eq!(serde_json::to_value(bao::AgentSecrets::default()).unwrap(), json!({}));
+		let page = keys_of(&Agent { name: "a".into(), ..Agent::default() }, &kept.mcp_keys.into_keys().collect::<Vec<_>>(), "").into_string();
+		assert!(page.contains("Remove KEY") && page.contains("/agents/a/mcp-key\"") && page.contains("${NAME}") && !page.contains("at-once"));
 	}
 
 	#[test]

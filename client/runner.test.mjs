@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { harnesses, outcome, prepare, steps } from "./harnesses.mjs";
-import { account, checkServer, cleanFolder, context, delivered, putInstructions, remoteConfig, run, setUpGit } from "./runner.mjs";
+import { account, checkServer, cleanFolder, context, delivered, fill, putInstructions, remoteConfig, run, setUpGit } from "./runner.mjs";
 
 test("a turn's outcome", () => {
 	assert.deepEqual(outcome({ code: 0, stdout: '{"type":"system"}\n{"type":"result","result":"hi"}\n', stderr: "" }), { result: "hi" });
@@ -220,6 +220,16 @@ test("servers come from Aegis and from what a repository has itself, and Aegis g
 	const found = await delivered(home, work);
 	assert.deepEqual(Object.fromEntries(Object.entries(found).map(([name, s]) => [name, s.command])), { everywhere: "everywhere", given: "given", both: "given", own: "own" });
 	assert.deepEqual(await delivered(`${home}/none`, `${home}/none`), {});
+});
+
+test("a server gets the keys it asks for, and says which are missing", () => {
+	const keys = { KEY: "a$&b", ORG: "acme" };
+	assert.deepEqual(fill({ type: "http", url: "https://x/${ORG}", headers: { Authorization: "Bearer ${KEY}" } }, keys), { server: { type: "http", url: "https://x/acme", headers: { Authorization: "Bearer a$&b" } }, missing: [] });
+	assert.deepEqual(fill({ command: "npx", args: ["--key=${KEY}", "${KEY}${ORG:-no}", "${MODE:-fast}"], env: { A: "${GONE}", B: "$KEY", C: "${GONE}", D: "${PATH}" } }, keys), {
+		server: { command: "npx", args: ["--key=a$&b", "a$&bacme", "fast"], env: { A: "${GONE}", B: "$KEY", C: "${GONE}", D: "${PATH}" } }, missing: ["GONE"],
+	});
+	// An older relay sends none, and a name of JavaScript itself is no key.
+	assert.deepEqual(fill({ url: "${toString}" }), { server: { url: "${toString}" }, missing: ["toString"] });
 });
 
 test("a server that answers works, and another says why not", async (t) => {

@@ -221,6 +221,26 @@ export async function delivered(home, work, harness = DEFAULT_HARNESS) {
 	return found;
 }
 
+/**
+ * Puts the keys from the page where a server asks for them, as `${NAME}` or `${NAME:-default}`. Returns it with the names that are missing.
+ * What the container's environment has is left as it is, for the harness.
+ */
+export function fill(server, keys = {}) {
+	const missing = new Set();
+	const text = (s) => s.replace(/\$\{([A-Za-z_]\w*)(?::-([^}]*))?\}/g, (all, name, otherwise) => {
+		if (Object.hasOwn(keys, name)) return keys[name];
+		if (Object.hasOwn(process.env, name)) return all;
+		if (otherwise === undefined) missing.add(name);
+		return otherwise ?? all;
+	});
+	const each = (v) => {
+		if (typeof v === "string") return text(v);
+		if (Array.isArray(v)) return v.map(each);
+		return v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, each(x)])) : v;
+	};
+	return { server: each(server), missing: [...missing] };
+}
+
 /** Says hello to an MCP server as Claude would. Returns what went wrong, or "". */
 export async function checkServer({ url, headers, command, args = [], env }, timeout = SERVER_START_MS) {
 	const hello = JSON.stringify({
@@ -467,17 +487,24 @@ async function main() {
 	async function writeServers() {
 		const harness = state.harness ?? DEFAULT_HARNESS;
 		found = await delivered(process.env.HOME, "/work", harness);
-		chosen = { ...Object.fromEntries(Object.entries(found).filter(([name]) => wanted.on.includes(name))), ...wanted.own };
+		const missing = {};
+		chosen = { ...wanted.own };
+		for (const name of wanted.on) {
+			if (!Object.hasOwn(found, name) || Object.hasOwn(chosen, name)) continue;
+			({ server: chosen[name], missing: missing[name] } = fill(found[name], wanted.keys));
+		}
 		const now = JSON.stringify([wanted.id, harness, chosen]);
 		if (now === written) return;
 		if (session) writeFileSync("/etc/claude-code/managed-mcp.json", JSON.stringify({ mcpServers: { ...chosen, clankyard: relayServer } }));
 		written = now;
 		const results = (checked = {}); // a check of an older list writes in its own
-		for (const [name, server] of Object.entries(chosen))
-			checkServer(server).then((why) => {
+		for (const [name, server] of Object.entries(chosen)) {
+			const lacks = missing[name]?.join(", ");
+			(lacks ? Promise.resolve(`Add the key ${lacks}`) : checkServer(server)).then((why) => {
 				results[name] = why;
 				contextAt = 0;
 			});
+		}
 	}
 
 	/** Fetches the instructions from the page when they changed. With Aegis, that writes the same file. */
