@@ -11,7 +11,7 @@ RUN set -eux; \
 
 FROM base AS aegis
 # The script checks the signature of what it installs, and this checks the script. They change together.
-ARG AEGIS_VERSION=v2.14.10 AEGIS_INSTALL=74c4b6b6e011a44e6bd7d237be6eab1cb12e3e7b189579a93301c583f25473d3
+ARG AEGIS_VERSION=v2.14.22 AEGIS_INSTALL=85c35d75b3aaa32e85300b3446f10ce7c6cac904f94d0def6722b96c61922777
 RUN set -eux; \
     curl -fsSLo /tmp/install.sh https://github.com/Krathos-systems/aegis-cli/releases/download/${AEGIS_VERSION}/install.sh; \
     echo "${AEGIS_INSTALL}  /tmp/install.sh" | sha256sum -c -; \
@@ -19,7 +19,7 @@ RUN set -eux; \
 
 FROM base
 COPY --from=aegis --chmod=0755 /tmp/aegis/.local/bin/aegis /usr/local/bin/aegis
-COPY --from=ghcr.io/krathos-systems/aegis-mcp:v0.1.0-alpha.6@sha256:18ce8c3385019625338b944d350a8795ca27e59715c3b74c8a3b3c564202aaf4 /aegis-mcp /usr/local/bin/aegis-mcp
+COPY --from=ghcr.io/krathos-systems/aegis-mcp:v0.1.0-alpha.8@sha256:140e933a8ba5243ccec587d27d5e7a88b6e284bf6c311ebe69e251cfe60754a3 /aegis-mcp /usr/local/bin/aegis-mcp
 ENV DISABLE_AUTOUPDATER=1 GROK_DISABLE_AUTOUPDATER=1 AGY_CLI_DISABLE_AUTO_UPDATE=true GIT_TERMINAL_PROMPT=0 AEGIS_NO_UPDATE_CHECK=1
 # Made here because COPY --chmod=0644 would create them without the x bit.
 RUN set -eux; \
