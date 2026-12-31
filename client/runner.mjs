@@ -233,7 +233,7 @@ export async function checkServer({ url, headers, command, args = [], env }, tim
 	});
 }
 
-/** Without its keys, for the page. */
+/** For the page. The relay takes the arguments off, which can hold keys. */
 const what = ({ url, command, args = [] }) => (url ? String(url).split("?")[0] : [command, ...args].join(" ")).slice(0, 200);
 
 const READABLE = /\.md$|\/agents\/[^/]+\.toml$/;
@@ -677,6 +677,7 @@ async function main() {
 			const { result, error } = await turn(work);
 			console.log(`Turn ${work.turn} ${error ? `failed: ${error}` : "finished"}`);
 			// Until this arrives the relay would hand the same messages out again.
+			reached = Date.now(); // a turn can take longer than the hour that this tries
 			while (Date.now() - reached < UNREACHABLE_MS * 12) {
 				try {
 					await call("POST", "/done", { turn: work.turn, result, error });

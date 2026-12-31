@@ -255,7 +255,9 @@ test("a turn runs on the model it came with, and one for an unknown harness fail
 	}).listen(0);
 	await once(relay, "listening");
 	const env = { ...process.env, HOME: home, PATH: `${home}/bin:${process.env.PATH}`, CLANKYARD_KIND: "", CLANKYARD_URL: `http://127.0.0.1:${relay.address().port}` };
-	const runner = spawn(process.execPath, [`${import.meta.dirname}/runner.mjs`], { cwd: home, env, stdio: "ignore" });
+	// Two hours pass as soon as the turn runs: however long one takes, its end must reach the relay.
+	const later = `import { existsSync } from "node:fs"; const now = Date.now; Date.now = () => now() + (existsSync(${JSON.stringify(log)}) ? 7_200_000 : 0);`;
+	const runner = spawn(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(later)}`, `${import.meta.dirname}/runner.mjs`], { cwd: home, env, stdio: "ignore" });
 	t.after(() => {
 		runner.kill("SIGKILL");
 		relay.close();

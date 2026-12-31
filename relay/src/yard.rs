@@ -301,8 +301,17 @@ pub struct Reported {
 #[derive(Serialize, Deserialize)]
 pub struct Delivered {
 	pub name: String,
-	/// Its address or command, without keys.
+	/// Its address or command. See `without_arguments`.
 	pub what: String,
+}
+/// A command as the page may show it: an argument can be a key. Only the package that a runner such as `npx` fetches stays.
+fn without_arguments(what: &str) -> String {
+	let mut words = what.split_whitespace();
+	let command = words.next().unwrap_or_default();
+	let package = words.find(|w| !["-y", "--yes"].contains(w)).filter(|w| {
+		["npx", "bunx", "uvx"].contains(&command) && !w.starts_with('-') && w.chars().all(|c| c.is_ascii_alphanumeric() || "@/._-".contains(c))
+	});
+	package.map_or(command.into(), |p| format!("{command} {p}"))
 }
 
 /// Something an agent did in a turn. `kind` is thinking, text, tool, result or error, and `name` is the tool.
@@ -389,6 +398,8 @@ pub struct Agent {
 	pub said_at: i64,
 	/// The last message in its archive. Its page shows what came after.
 	pub cleared: String,
+	/// The last message in the log when it was made. Older ones are of an agent that had its name before.
+	pub born: String,
 	pub cancel: bool,
 	/// Its turn is stopped because it was turned off, so what it was working on comes back.
 	pub cut_off: bool,
@@ -605,6 +616,12 @@ impl Yard {
 			refuse!("A name is 1 to 31 characters: small letters, digits and dashes, starting with a letter. `operator` and `administrator` are taken.");
 		}
 		let mut db = self.db();
+		if db.sismember("agents", name).await? {
+			refuse!("{name} already exists.");
+		}
+		self.forget_name(name).await?;
+		let newest: Vec<(String, HashMap<String, String>)> = redis::cmd("XREVRANGE").arg("log").arg("+").arg("-").arg("COUNT").arg(1).query_async(&mut db).await?;
+		let born = newest.first().map_or("", |(id, _)| id);
 		if !db.sadd::<_, _, bool>("agents", name).await? {
 			refuse!("{name} already exists.");
 		}
@@ -622,9 +639,24 @@ impl Yard {
 		};
 		self.make_inbox(name).await?;
 		// It may message nobody until the operator says so.
-		let fields = [("ip", ip.as_str()), ("publicKey", public_key), ("kind", kind), ("mode", "talk"), ("peers", "[]"), ("paused", ""), ("epoch", "1")];
+		let fields = [("ip", ip.as_str()), ("publicKey", public_key), ("kind", kind), ("mode", "talk"), ("peers", "[]"), ("paused", ""), ("epoch", "1"), ("born", born)];
 		db.hset_multiple::<_, _, _, ()>(agent_key(name), &fields).await?;
 		self.get(name).await
+	}
+
+	/// Nobody may message a new agent because they could message one that had its name before.
+	/// Here and not in `remove`, so it also holds for agents that were deleted before 2026-12-31.
+	async fn forget_name(&self, name: &str) -> Result<()> {
+		for other in self.names().await? {
+			let peers: Option<String> = self.db().hget(agent_key(&other), "peers").await?;
+			let mut peers: Vec<String> = serde_json::from_str(peers.as_deref().unwrap_or("[]"))?;
+			if peers.iter().any(|p| p == name) {
+				peers.retain(|p| p != name);
+				self.set(&other, &[("peers", &serde_json::to_string(&peers)?)]).await?;
+			}
+			self.db().hdel::<_, _, ()>(agent_key(&other), format!("{SENT}{name}")).await?;
+		}
+		Ok(())
 	}
 
 	async fn make_inbox(&self, name: &str) -> Result<()> {
@@ -709,6 +741,7 @@ impl Yard {
 			turn_at: take("turnAt").parse().unwrap_or(0),
 			said_at: take("saidAt").parse().unwrap_or(0),
 			cleared: take("cleared"),
+			born: take("born"),
 			cancel: !cancel.is_empty(),
 			cut_off: cancel == "off",
 			busy: !turn.is_empty() || take("status") == "busy",
@@ -987,7 +1020,8 @@ impl Yard {
 	}
 
 	/// Apart from the agent's fields, which every page reads every 5 seconds. Those only get how its MCP servers do.
-	pub async fn report(&self, name: &str, reported: Reported) -> Result<()> {
+	pub async fn report(&self, name: &str, mut reported: Reported) -> Result<()> {
+		reported.servers.iter_mut().for_each(|s| s.what = without_arguments(&s.what));
 		self.keep_checked(name, &reported).await?;
 		Ok(self.db().set(context_key(name), serde_json::to_string(&Reported { at: now(), ..reported })?).await?)
 	}
@@ -996,7 +1030,10 @@ impl Yard {
 	}
 	pub async fn reported(&self, name: &str) -> Result<Option<Reported>> {
 		let found: Option<String> = self.db().get(context_key(name)).await?;
-		Ok(found.map(|r| serde_json::from_str(&r)).transpose()?)
+		let mut reported: Option<Reported> = found.map(|r| serde_json::from_str(&r)).transpose()?;
+		// Also here: what was kept before 2026-12-31 still has them.
+		reported.iter_mut().flat_map(|r| &mut r.servers).for_each(|s| s.what = without_arguments(&s.what));
+		Ok(reported)
 	}
 
 	/// Its global instructions, written on the page. With an account in Aegis, that writes the same file.
@@ -1264,7 +1301,7 @@ impl Yard {
 		if agent.online && !agent.turn.is_empty() {
 			refuse!("{name} is working. Stop it first, or wait until it is done.");
 		}
-		let after = if agent.cleared.is_empty() { "-".into() } else { format!("({}", agent.cleared) };
+		let after = [&agent.cleared, &agent.born].into_iter().find(|id| !id.is_empty()).map_or("-".into(), |id| format!("({id}"));
 		let log: Vec<(String, HashMap<String, String>)> = redis::cmd("XRANGE").arg("log").arg(after).arg("+").query_async(&mut self.db()).await?;
 		let own: Vec<_> = log.into_iter().filter(|(_, m)| ["from", "to"].iter().any(|f| m.get(*f).is_some_and(|n| n == name))).collect();
 		let mut pipe = redis::pipe();
@@ -1675,7 +1712,12 @@ impl Yard {
 	/// `after` and `before` are ids of messages, to stay between. `find` is text that must be in them. Each can be "".
 	pub async fn recent(&self, only: Option<&[String]>, after: &str, before: &str, find: &str) -> Result<(Vec<Logged>, bool)> {
 		let after = if after.is_empty() { "-".into() } else { format!("({after}") };
-		self.messages("log", only, (&after, "+"), before, find).await
+		let mut known = vec![];
+		for name in only.unwrap_or_default() {
+			let born: Option<String> = self.db().hget(agent_key(name), "born").await?;
+			known.push((name.clone(), place(&born.unwrap_or_default())));
+		}
+		self.messages("log", only.map(|_| known.as_slice()), (&after, "+"), before, find).await
 	}
 	/// The same, of what was cleared from this agent's page: of one conversation, or of all.
 	pub async fn archived(&self, name: &str, chat: Option<&Chat>, before: &str, find: &str) -> Result<(Vec<Logged>, bool)> {
@@ -1701,8 +1743,8 @@ impl Yard {
 		chats.reverse();
 		Ok(chats)
 	}
-	/// `range` is what the database wants: ids, or "-" and "+".
-	async fn messages(&self, key: &str, only: Option<&[String]>, range: (&str, &str), before: &str, find: &str) -> Result<(Vec<Logged>, bool)> {
+	/// `range` is what the database wants: ids, or "-" and "+". `only` has with each name the place after which it was this agent's.
+	async fn messages(&self, key: &str, only: Option<&[(String, (i64, u64))]>, range: (&str, &str), before: &str, find: &str) -> Result<(Vec<Logged>, bool)> {
 		let is_id = |id: &str| id.split_once('-').is_some_and(|(ms, n)| [ms, n].iter().all(|p| p.parse::<u64>().is_ok()));
 		if !before.is_empty() && !is_id(before) {
 			refuse!("There is no such message.");
@@ -1721,7 +1763,7 @@ impl Yard {
 		});
 		let find = find.to_lowercase();
 		let mut found: Vec<_> = logged
-			.filter(|m| only.is_none_or(|names| names.contains(&m.from) || names.contains(&m.to)))
+			.filter(|m| only.is_none_or(|agents| agents.iter().any(|(name, born)| (*name == m.from || *name == m.to) && place(&m.id) > *born)))
 			.filter(|m| find.is_empty() || m.text.to_lowercase().contains(&find))
 			.take(PAGE + 1)
 			.collect();
