@@ -741,7 +741,7 @@ async fn ui_request(app: &Arc<App>, from: IpAddr, method: Method, uri: Uri, head
 				let step = form.get("step");
 				app.yard.set_guide(step).await?;
 				// The next thing to press is there.
-				(if ["0", "1", "2"].contains(&step) { ui::OVERVIEW } else { "/" }.into(), format!("{path} {step}"))
+				(if ["0", "1", "6"].contains(&step) { ui::OVERVIEW } else { "/" }.into(), format!("{path} {step}"))
 			}
 			["site", "sync"] => {
 				let all: Vec<String> = app.yard.list().await?.into_iter().map(|a| a.name).collect();

@@ -114,7 +114,7 @@ one machine, give each its own project and config:
 
 ## The setup guide
 
-A new yard shows administrators what to do first: logins, git, Aegis, a first agent, its install command, a first message and the Construction Site. It dims the page around what to press.
+A new yard shows administrators what to do first: logins, git, a first agent, its install command, a first message, the Construction Site, and Aegis for who uses it. It dims the page around what to press.
 It stays until somebody presses **Close** or **Finish**, and then it is closed for every administrator. The overview of the server settings brings it back.
 
 ## The page

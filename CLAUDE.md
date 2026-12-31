@@ -123,7 +123,7 @@ The pictures and films in `docs/images/` show made-up agents. `banner.svg` draws
 - **A category is a name on its agents** (`group`) and in the set `categories`, which keeps one without agents until somebody deletes it (2026-12-30). Kept by the relay, so every administrator sees the same. Users never get those names: they may be a client's.
 - **That everyone in a category may message each other is kept by its name** (`talking`), not copied to the agents, so it begins and ends with being in it. Deleting
   a category takes it out of that set too, or the name would come back with the right. Ask `Agent::reach`, never `peers` alone.
-- **The setup guide is the yard's, not a person's** (`guide` in Valkey, 2026-12-30), because what it sets up is too. Its first three steps go on by a click only: whether a login is saved stands in OpenBao, which
+- **The setup guide is the yard's, not a person's** (`guide` in Valkey, 2026-12-30), because what it sets up is too. Its first two steps go on by a click only: whether a login is saved stands in OpenBao, which
   `/live` may not ask every 5 seconds. A yard where an agent already answered never shows it by itself.
 - **Every form also works without the script.** With it, sending, stopping and saving happen in place (`inPlace` and `save` in `app.js`):
   a redirect means it worked, plain text is the reason why not.

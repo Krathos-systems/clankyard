@@ -277,7 +277,7 @@ After that:
 Aegis does not decide who may message whom; you do, in ClankYard. Its permission rules and hooks are not used here: the container's own rules win. The relay keeps the Aegis token,
 so whoever takes over the relay can also change what Aegis gives out. Aegis must be v2.14.18 or newer, and each agent's account takes a seat there.
 
-Only skills and subagents need Aegis. The [guide](docs/guide.md#give-an-agent-its-context-from-aegis) has the details.
+Only subagents, and handing out skills from one place, need Aegis: skills in a repository work without it. The [guide](docs/guide.md#give-an-agent-its-context-from-aegis) has the details.
 
 ## Questions
 
@@ -308,7 +308,8 @@ A relay holds up to 253 agents. All six harnesses in one image take about 3.5 GB
 <summary><b>Do I need Aegis?</b></summary>
 <br>
 
-No. Without it you write instructions and add repositories on the page. MCP servers can come from a repository's own `.mcp.json`. Only skills and subagents need it.
+No. Without it you write instructions and add repositories on the page. MCP servers and skills can come from a repository's own files.
+Only subagents, and handing out skills to many agents from one place, need it.
 </details>
 
 ## Contributing
