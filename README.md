@@ -92,7 +92,7 @@ clankyard.example.com {
 }
 ```
 
-Either way, move `secrets/recovery-key` to your password manager afterwards. The guide says how to [update](docs/guide.md#update) and [back up](docs/guide.md#keep-the-relays-data).
+Either way, move `secrets/recovery-key` to your password manager afterwards. The guide says how to [back up](docs/guide.md#keep-the-relays-data).
 
 #### By hand, without the script
 
@@ -102,7 +102,7 @@ These five steps do what `setup.sh` does, and also cover a proxy on another mach
 
 ```bash
 cp .env.example .env && chmod 600 .env
-docker build -t clankyard-relay relay
+docker build -t clankyard-relay -f relay/Dockerfile .
 ```
 
 **2. Make your login.** Run this with your name in place of `YOUR_NAME`. It asks for a password, which needs at least 12 characters. Put the line that it prints in `.env`, after `UI_USERS=`. For more administrators, make a line for each and put commas between them.
@@ -173,6 +173,17 @@ Run the command from a project's folder to share that folder with the agent. The
 Under **Instructions** in its settings, write what it should always know. Under **Git**, add repositories by their address.
 
 The [guide](docs/guide.md) has the rest: harnesses, sessions, categories, git, MCP servers and sharing.
+
+### Update
+
+Make a [backup](docs/guide.md#keep-the-relays-data) first. Then, in the relay's folder:
+
+```bash
+git pull
+docker compose up -d --build --pull always
+```
+
+Your agents reconnect by themselves and get the newest runner from the relay. Only a change to the image itself, such as a newer harness, needs an agent's install command again. [More about updating](docs/guide.md#update)
 
 ## How it works
 
