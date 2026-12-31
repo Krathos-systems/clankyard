@@ -81,6 +81,7 @@ impl Default for Aegis {
 pub struct More {
 	pub git: Html,
 	pub servers: Html,
+	pub aegis_access: Html,
 	pub instructions: Html,
 	pub page: Html,
 }
@@ -878,7 +879,7 @@ pub fn shows_aegis(view: &View) -> bool {
 pub fn live(view: &View, aegis: &Aegis) -> Html {
 	html! { (list(view)) (guide(view)) @if let Some(a) = &view.agent { (status(a)) } @if is_site(view) { (site(view, aegis)) } @else { (thread(view)) }
 		@if let (true, Some(a)) = (view.user.admin, &view.agent) {
-			(instructions(a)) (reach_value(a, view)) (people_value(a)) (aegis_value(a, aegis)) (aegis_why(a)) (git::value(a)) (git::why(a)) (servers::value(a)) (servers::states(a)) (servers::names(a)) (sign_in_state(a))
+			(instructions(a)) (reach_value(a, view)) (people_value(a)) (aegis_value(a, aegis)) (aegis_why(a)) (git::value(a)) (git::why(a)) (servers::states(a)) (servers::names(a)) (sign_in_state(a))
 		}
 	}
 }
@@ -898,21 +899,21 @@ fn guide(view: &View) -> Html {
 	let (title, text, to, at) = match step {
 		0 => ("Save your logins", "Agents sign in to Codex and other harnesses with these. For Claude Code there is nothing to save: you log in for each agent, when you install it.".to_string(), "/logins".to_string(), setting("/logins", "#all-logins")),
 		1 => ("Set up your git identity", "Agents clone and commit with this name, email and key.".into(), "/git".into(), setting("/git", "#all-git")),
-		2 => ("Connect Aegis, if you use it", "Aegis gives your agents their instructions and skills. You can skip this and do it later.".into(), "/aegis".into(), setting("/aegis", "#all-aegis")),
-		3 => ("Add your first agent", "An agent runs in a container on a machine of yours, and talks to this relay. Put it where your code or projects are.".into(), "/new".into(), if here == "/new" { "" } else { ".brand .new" }.into()),
-		4 => {
+		2 => ("Add your first agent", "An agent runs in a container on a machine of yours, and talks to this relay. Put it where your code or projects are.".into(), "/new".into(), if here == "/new" { "" } else { ".brand .new" }.into()),
+		3 => {
 			let (to, name) = agent(|a| a.last_seen == 0).unwrap_or(("/new".into(), "an agent"));
 			let at = if here == to { ".setup [data-copy]".into() } else { format!("#list [href=\"{to}\"]") };
 			("Install it", format!("Copy the command of {name}, and run it in any bash shell that has Docker and can reach this relay. Run it from your project's folder to share that with the agent."), to, at)
 		}
-		5 => {
+		4 => {
 			let (to, name) = agent(|a| a.last_seen > 0).unwrap_or(("/new".into(), "Your agent"));
 			// While it works, somebody wants to see that.
 			let busy = view.agents.iter().any(|a| a.busy || a.queued > 0);
 			let at = if busy { String::new() } else if here == to { ".write".into() } else { format!("#list [href=\"{to}\"]") };
 			("Send your first message", if busy { format!("{name} has your message. Its answer appears in the chat.") } else { format!("{name} is connected. Say hello, or ask what it sees in your project.") }, to, at)
 		}
-		_ => ("Look at the Construction Site", "Here you see all your agents at once: what they do and who may message whom. Press Settings on a card to change that agent.".into(), SITE.into(), if here == SITE { ".card .does .button" } else { "#list [href=\"/site\"]" }.into()),
+		5 => ("Look at the Construction Site", "Here you see all your agents at once: what they do and who may message whom. Press Settings on a card to change that agent.".into(), SITE.into(), if here == SITE { ".card .does .button" } else { "#list [href=\"/site\"]" }.into()),
+		_ => ("Connect Aegis, if you use it", "This is optional. Aegis can give many agents their instructions and skills from one place.".into(), "/aegis".into(), setting("/aegis", "#all-aegis")),
 	};
 	let last = step + 1 == GUIDE_STEPS;
 	let go = |step: &str, class: &str, label: &str| html! { form.quick[label == "Close"] method="post" action="/guide" { input type="hidden" name="step" value=(step); button class=(class) { (label) } } };
@@ -1293,12 +1294,13 @@ fn settings(a: &Agent, view: &View, endpoints: &[String], aegis: &Aegis, more: &
 				}))
 			}))
 			@if !a.session { (part("set-harness", PLAY, "Harness and model", runs_on(a, view, just))) }
-			(part("set-instructions", PEN, "Instructions", more.instructions.clone()))
-			(part("set-aegis", SHIELD, "Aegis", html! {
-				(context(a, aegis, just)) (more.servers)
+			(part("set-instructions", PEN, "Instructions", html! {
+				(more.instructions)
 				p { a href={ "/agents/" (name) (READS) } { "What this agent reads" } }
 			}))
 			(part("set-git", BRANCH, "Git", more.git.clone()))
+			(part("set-mcp", TOOL, "MCP servers", more.servers.clone()))
+			(part("set-aegis", SHIELD, "Aegis", html! { (context(a, aegis, just)) (more.aegis_access) }))
 			(part("set-machine", SERVERS, "Machine", html! {
 				@if !installed { p { "Not installed. Its install command is under its messages." } }
 				@else {
@@ -2000,11 +2002,11 @@ mod tests {
 	fn the_guide_points_at_what_to_press_here_and_only_for_an_administrator() {
 		let shown = |admin, step, path: &str, agents: &[Agent]| page(&View { path: path.into(), user: User { name: "bo".into(), admin }, agents: agents.to_vec(), guide: step, ..View::default() }, &[], &Aegis::default(), &More::default(), "").into_string();
 		let new = [Agent { name: "a".into(), ..Agent::default() }];
-		for (step, path, at) in [(0, "/", "footer [href=&quot;/settings&quot;]"), (0, "/settings", "#all-logins"), (0, "/logins", ""), (1, "/logins", ".tabs [href=&quot;/git&quot;]"), (3, "/", ".brand .new"), (3, "/new", ""), (4, "/", "#list [href=&quot;/agents/a&quot;]"), (6, "/site", ".card .does .button")] {
+		for (step, path, at) in [(0, "/", "footer [href=&quot;/settings&quot;]"), (0, "/settings", "#all-logins"), (0, "/logins", ""), (1, "/logins", ".tabs [href=&quot;/git&quot;]"), (2, "/", ".brand .new"), (2, "/new", ""), (3, "/", "#list [href=&quot;/agents/a&quot;]"), (5, "/site", ".card .does .button"), (6, "/settings", "#all-aegis")] {
 			assert!(shown(true, Some(step), path, &new).contains(&format!("data-at=\"{at}\"")), "{step} {path}");
 		}
 		assert!(shown(true, None, "/", &new).contains("<div id=\"guide\"></div>") && !shown(false, None, "/", &new).contains("id=\"guide\""));
-		assert!(shown(true, Some(6), "/", &[]).contains("Finish") && shown(true, Some(4), "/", &[]).contains("Install it"));
+		assert!(shown(true, Some(6), "/", &[]).contains("Finish") && shown(true, Some(3), "/", &[]).contains("Install it"));
 	}
 
 	#[test]

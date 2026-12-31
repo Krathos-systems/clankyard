@@ -31,14 +31,14 @@ const MAX_GROUP: usize = 40;
 const MAX_QUEUE: usize = 100;
 /// What one agent can have waiting for later.
 const MAX_TODOS: usize = 50;
-/// Logins, git, Aegis, a first agent, its install command, a first message, the Construction Site.
+/// Logins, git, a first agent, its install command, a first message, the Construction Site, Aegis.
 pub const GUIDE_STEPS: usize = 7;
-/// Which one to show. The first three go on when somebody says so, the others also follow the agents.
+/// Which one to show. The first two go on when somebody says so, the others also follow the agents.
 pub fn guide_step(kept: &str, agents: &[Agent]) -> Option<usize> {
 	let replied = agents.iter().any(|a| a.said_at > 0);
-	let reached = if replied { 6 } else if agents.iter().any(|a| a.last_seen > 0) { 5 } else if agents.is_empty() { 3 } else { 4 };
+	let reached = if replied { 5 } else if agents.iter().any(|a| a.last_seen > 0) { 4 } else if agents.is_empty() { 2 } else { 3 };
 	match kept.parse::<usize>() {
-		Ok(step @ ..3) => Some(step),
+		Ok(step @ ..2) => Some(step),
 		Ok(step) => Some(step.max(reached)),
 		// A yard that already works needs no guide.
 		Err(_) => (kept.is_empty() && !replied).then_some(0),
