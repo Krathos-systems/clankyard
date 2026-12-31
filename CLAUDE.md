@@ -55,6 +55,7 @@ The pictures and films in `docs/images/` show made-up agents. `banner.svg` draws
   private key only with a repository: `key_for`.
 - **A harness has two logins** (the user, 2026-12-29): one saved on the relay (`Login` in `bao.rs`), or its own in the container, marked by a file `signed-in`. `GET /login` gives an agent only the saved one of the harness
   chosen for it. So whoever is in a container reads one key, not all. Claude Code has only the second kind.
+  Its token from the install is reported apart from those (`given`), because it is in the container's environment, so **Log out** cannot remove it.
 - **An agent can run on a person's logins** (`runs_on`, the user, 2026-12-30), and only that person can choose so. Never fall back to the shared login when theirs is missing: it would be on somebody else's account.
 - **The log in buttons run the harness's own login in the agent's container** (the user, 2026-12-30), and the relay never keeps what comes of it. A real redirect back is not possible: Anthropic and OpenAI send people only to addresses
   of their own programs. Once for each agent, because such a login renews itself: two that share it log each other out. `signIn` asks, and `loginId` says which wish an answer is about.

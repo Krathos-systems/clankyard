@@ -640,7 +640,7 @@ async function main() {
 		let work;
 		try {
 			// The relay answers when there is something else than what it said last, or after 10 seconds.
-			work = await call("POST", "/poll", { aegis, git, reloaded: state.reloaded ?? "", ...place, signedIn: signedIn(), signsIn: installed.filter((h) => harnesses[h]?.loginFile), known });
+			work = await call("POST", "/poll", { aegis, git, reloaded: state.reloaded ?? "", ...place, signedIn: signedIn(), given: !!process.env.CLAUDE_CODE_OAUTH_TOKEN, signsIn: installed.filter((h) => harnesses[h]?.loginFile), known });
 			reached = Date.now();
 			if (!connected) console.log("Connected to the relay");
 			connected = true;

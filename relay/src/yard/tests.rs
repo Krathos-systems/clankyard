@@ -1151,7 +1151,10 @@ async fn a_sign_in_comes_before_the_next_turn_and_only_the_newest_one_counts() {
 async fn a_claude_login_gets_its_code_from_the_page_and_only_claudes_address_is_shown() {
 	let (yard, _alone) = setup().await;
 	let idle = || Poll { signed_in: Some(vec![]), signs_in: vec!["claude-code".into()], ..Poll::default() };
+	yard.poll("a", Poll { given: true, ..idle() }).await.unwrap();
+	assert!(yard.get("a").await.unwrap().given);
 	yard.poll("a", idle()).await.unwrap();
+	assert!(!yard.get("a").await.unwrap().given);
 	yard.ask_sign_in("a", "in").await.unwrap();
 	assert!(refusal(yard.paste_sign_in("a", "one#two").await).contains("not waiting"));
 	let id = yard.get("a").await.unwrap().login_id;
