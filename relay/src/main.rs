@@ -103,10 +103,14 @@ async fn agent_request(app: &App, from: IpAddr, method: Method, uri: Uri, body: 
 		return Ok((StatusCode::FORBIDDEN, Json(json!({ "error": "unknown client" }))).into_response());
 	};
 	Ok(match (method.as_str(), uri.path()) {
-		("POST", "/mcp") => match mcp::answer(&app.yard, &name, &sent()?).await? {
-			Some(answer) => Json(answer).into_response(),
-			None => StatusCode::ACCEPTED.into_response(),
-		},
+		("POST", "/mcp") => {
+			let request = sent()?;
+			let aegis = if mcp::needs_aegis(&request) { known_aegis_or_wait(app).await? } else { Arc::default() };
+			match mcp::answer(&app.yard, &aegis, &app.git_hosts, &name, &request).await? {
+				Some(answer) => Json(answer).into_response(),
+				None => StatusCode::ACCEPTED.into_response(),
+			}
+		}
 		(_, "/mcp") => StatusCode::METHOD_NOT_ALLOWED.into_response(),
 		("POST", "/poll") => {
 			let mut asked = sent()?;
@@ -135,7 +139,7 @@ async fn agent_request(app: &App, from: IpAddr, method: Method, uri: Uri, body: 
 		("GET", "/git") => {
 			let agent = app.yard.get(&name).await?;
 			let key = git::key_for(&agent).await?;
-			Json(json!({ "key": key, "name": agent.git_name, "email": agent.git_email, "repos": agent.repos })).into_response()
+			Json(json!({ "key": key, "name": agent.git_name, "email": agent.git_email, "repos": agent.repos, "gone": agent.gone })).into_response()
 		}
 		("GET", "/instructions") => Json(json!({ "text": app.yard.instructions(&name).await?.unwrap_or_default() })).into_response(),
 		("GET", "/login") => {

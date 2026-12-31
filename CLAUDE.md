@@ -81,8 +81,11 @@ The pictures and films in `docs/images/` show made-up agents. `banner.svg` draws
 - **Syncs start 15 seconds apart, always** (`sync_slot` in `yard.rs`), because Aegis limits requests per address and per token. `/poll` holds the new number back until then, so
   containers need no update. Repositories given to a whole category use the same schedule: `git_id` is a moment, and `git::due` holds it back.
 - **Off replaced Pause** (the user, 2026-12-28). The field in Valkey is still `paused`. The turn is cut off, and `done` keeps its messages only when it really was (`STOPPED`), so finished work never runs twice.
-- **An orchestrator gets tools, not an administrator's rights** (the user, 2026-12-30): `LEADS` in `mcp.rs`. Never add one that reaches a key, login, user, repository or install command, or makes
+- **An orchestrator gets tools, not an administrator's rights** (the user, 2026-12-30): `LEADS` in `mcp.rs`. Never add one that reaches a key, login, user or install command, or makes
   or deletes an agent: whoever may message an orchestrator can ask it for everything it can do, and an install command takes over an agent. It reaches everybody through `mates`.
+  It may give repositories that Aegis or an agent already has, and switch MCP servers (the user, 2026-12-31), but not add an address: that could be anybody's.
+- **A clone goes with its repository** (the user, 2026-12-31), unless something in it is nowhere else (`unsaved` in the runner). The relay names what to delete (`gone`), so the runner never concludes it from a repository that is
+  missing in the list: removing a key empties that list too, and clones must survive it. Each entry has the moment of its change and counts once, so what an agent clones again itself stays.
 - **Jobs are gone from the page and the rules**, because Aegis says what an agent is for. The field `job` may still be in Valkey, unused.
 - **A failed turn keeps its messages.** A usage limit or an expired token must not lose work. The runner waits up to 15
   minutes between tries, and the operator can delete the waiting messages.
@@ -139,6 +142,7 @@ The pictures and films in `docs/images/` show made-up agents. `banner.svg` draws
 - **What is clicked saves at once** (`at_once` in `ui.rs`, `saveNow` in `app.js`), decided by the user on 2026-12-26. Text goes when somebody leaves the field
   (2026-12-28), so never put a key or a password in such a form, nor what is dangerous half filled in. The script does not follow the redirect, which would render a page, and
   sends with `keepalive`; `flush` sends the rest when the page or the settings close. Each has an action of its own that leaves every other setting alone, because a field that a form lacks reads as empty.
+- **The list of MCP servers is a form, so it is not replaced every 5 seconds.** `data-servers` holds the names that the container found; when those change, `newServers` in `app.js` fetches the settings again.
 - **`data-live` marks a short value that is replaced wherever it stands**, in the settings and on a card, so nothing in it can be pressed.
 - **What opens on the site is the `.part`s of the settings page or of `/category`**, in an `aside` beside the canvas and outside `#site` (`openPart`). Build nothing twice for it.
 - **A line on the site is only `peers` of its two agents** (`link` in `yard.rs`). What a category gives is not changed there, and the menu says so.

@@ -136,6 +136,48 @@ test("git gets the key and clones what is missing, and nothing that is there is 
 	assert.ok(existsSync(app));
 });
 
+test("a clone goes with its repository, unless something in it is nowhere else", async (t) => {
+	const home = mkdtempSync(`${tmpdir()}/clankyard-`), work = `${home}/work`, before = process.env.HOME;
+	process.env.HOME = home;
+	t.after(() => {
+		process.env.HOME = before;
+		rmSync(home, { recursive: true });
+	});
+	const app = `${work}/acme/app`, server = `${home}/server.git`;
+	const git = async (...args) => {
+		const { code, stderr } = await run("git", ["-C", app, "-c", "user.name=A", "-c", "user.email=a@example.com", ...args]);
+		assert.equal(code, 0, stderr);
+	};
+	await run("git", ["init", "-q", "--bare", server]);
+	const clone = () => run("git", ["clone", "-q", server, app]);
+	await clone();
+	for (const file of ["CLAUDE.md", "code.js"]) writeFileSync(`${app}/${file}`, "x");
+	await git("add", ".");
+	await git("commit", "-qm", "x");
+	await git("push", "-q", "origin", "HEAD");
+	const remove = () => setUpGit({ key: null, name: "", email: "", repos: [], gone: [{ path: "acme/app", at: "2" }, { path: "acme/never", at: "2" }] }, home, work);
+
+	for (const [make, why] of [
+		[() => writeFileSync(`${app}/new.txt`, "x"), /not committed/],
+		[() => writeFileSync(`${app}/code.js`, "y"), /not committed/],
+		[async () => (writeFileSync(`${app}/code.js`, "y"), await git("stash", "-q")), /not pushed/],
+		[() => git("commit", "-q", "--allow-empty", "-m", "y"), /not pushed/],
+		[() => writeFileSync(`${app}/.git/HEAD`, "broken"), /could not be checked/],
+	]) {
+		await make();
+		assert.match(await remove(), why);
+		assert.ok(existsSync(app));
+		rmSync(app, { recursive: true });
+		await clone();
+	}
+	// What Aegis wrote over the repository's own file is no work.
+	writeFileSync(`${app}/CLAUDE.md`, "from Aegis");
+	writeFileSync(`${app}/.mcp.json`, "{}");
+	writeFileSync(`${app}/.git/info/exclude`, "/CLAUDE.md\n/.mcp.json\n");
+	assert.equal(await remove(), "");
+	assert.equal(existsSync(app), false);
+});
+
 test("the context is what Claude reads, without what a link points to elsewhere", (t) => {
 	const home = mkdtempSync(`${tmpdir()}/clankyard-`), work = `${home}/work`;
 	t.after(() => rmSync(home, { recursive: true }));

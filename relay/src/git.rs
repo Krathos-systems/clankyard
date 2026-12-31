@@ -13,7 +13,7 @@ use crate::{
 	Form,
 	aegis::Remote,
 	bao,
-	yard::{Agent, Yard, Repo, SharedGit, now, refuse, sync_slot},
+	yard::{Agent, Gone, Yard, Repo, SharedGit, now, refuse, sync_slot},
 	ui::{Aegis, REPO, at_once, chips, copy_button, did, fact, fold, live_part, on_agent, post, server_settings},
 	wg::run,
 };
@@ -64,10 +64,50 @@ pub fn at_address(address: &str, hosts: &[String]) -> Result<Repo> {
 	Ok(repo)
 }
 
-/// By name: what Aegis has, and what the agent had already.
-fn choices(agent: &Agent, aegis: &Aegis, hosts: &[String]) -> BTreeMap<String, Repo> {
+/// By name: what Aegis has, and what these agents have already.
+pub fn known(agents: &[Agent], aegis: &Aegis, hosts: &[String]) -> BTreeMap<String, Repo> {
 	let listed = aegis.catalog.as_ref().ok().and_then(|c| c.repos.as_ref().ok()).into_iter().flatten().filter_map(|r| over_ssh(r, hosts));
-	agent.repos.iter().cloned().chain(listed).map(|r| (r.name.clone(), r)).collect()
+	agents.iter().flat_map(|a| &a.repos).cloned().chain(listed).map(|r| (r.name.clone(), r)).collect()
+}
+fn choices(agent: &Agent, aegis: &Aegis, hosts: &[String]) -> BTreeMap<String, Repo> {
+	known(std::slice::from_ref(agent), aegis, hosts)
+}
+
+/// Gives the agent exactly these, at this moment. Its container removes the clones of what it no longer has. Not for when it loses its key: then clones stay.
+fn replace(agent: &mut Agent, repos: Vec<Repo>, at: String) {
+	for old in std::mem::replace(&mut agent.repos, repos) {
+		agent.gone.retain(|g| g.path != old.path);
+		agent.gone.push(Gone { path: old.path, at: at.clone() });
+	}
+	agent.gone.retain(|g| !agent.repos.iter().any(|r| r.path.eq_ignore_ascii_case(&g.path)));
+	agent.git_id = at;
+}
+/// These, out of `all`. Refuses one that is not in there, and two in one folder.
+fn chosen(mut all: BTreeMap<String, Repo>, names: &[String]) -> Result<Vec<Repo>> {
+	if let Some(unknown) = names.iter().find(|r| !all.contains_key(*r)) {
+		refuse!("There is no repository {unknown} to choose. Add it by its address.");
+	}
+	let repos: Vec<_> = names.iter().filter_map(|r| all.remove(r)).collect();
+	let mut folders = BTreeSet::new();
+	if let Some(twice) = repos.iter().find(|r| !folders.insert(r.path.to_lowercase())) {
+		refuse!("Two of these would both go in the folder {}. Choose one.", twice.path);
+	}
+	Ok(repos)
+}
+/// For an orchestrator: only what Aegis or an agent has, never a new address.
+pub async fn choose(yard: &Yard, aegis: &Aegis, hosts: &[String], name: &str, names: &[String]) -> Result<()> {
+	let _one = ONE.lock().await;
+	let mut agent = yard.get(name).await?;
+	let why = not_ready(&agent);
+	if !names.is_empty() && !why.is_empty() {
+		refuse!("{name} has {why}, so it can have no repositories. An administrator sets that up.");
+	}
+	let all = known(&yard.list().await?, aegis, hosts);
+	if let Some(unknown) = names.iter().find(|r| !all.contains_key(*r)) {
+		refuse!("{unknown} is not one of `known_repositories`. An administrator can add it by its address.");
+	}
+	replace(&mut agent, chosen(all, names)?, sync_slot().to_string());
+	yard.set_git(&agent).await
 }
 
 /// Runs in a folder in memory that is gone afterwards: `ssh-keygen` only works with files.
@@ -207,12 +247,13 @@ pub async fn for_all(yard: &Yard, aegis: &Aegis, hosts: &[String], agents: &[Str
 				failed.push(format!("{name} already has another one in the folder {}.", new.path));
 				continue;
 			}
-			agent.repos.push(new);
+			let repos = agent.repos.iter().cloned().chain([new]).collect();
+			replace(&mut agent, repos, sync_slot().to_string());
 		} else {
 			found = true;
-			agent.repos.retain(|r| r.name != repo);
+			let repos = agent.repos.iter().filter(|r| r.name != repo).cloned().collect();
+			replace(&mut agent, repos, sync_slot().to_string());
 		}
-		agent.git_id = sync_slot().to_string();
 		match yard.set_git(&agent).await {
 			Err(e) if e.is::<crate::yard::Refused>() => failed.push(format!("{name}: {e}")),
 			done => done?,
@@ -255,20 +296,13 @@ pub async fn act(yard: &Yard, aegis: &Aegis, hosts: &[String], name: &str, actio
 				refuse!("Save a name and email for its commits first.");
 			}
 			let mut all = choices(&agent, aegis, hosts);
-			let mut chosen = form.all("repos");
+			let mut names = form.all("repos");
 			if action == "git-add" {
 				let new = at_address(form.get("url"), hosts)?;
-				chosen = agent.repos.iter().map(|r| r.name.clone()).filter(|n| *n != new.name).chain([new.name.clone()]).collect();
+				names = agent.repos.iter().map(|r| r.name.clone()).filter(|n| *n != new.name).chain([new.name.clone()]).collect();
 				all.insert(new.name.clone(), new);
 			}
-			if let Some(unknown) = chosen.iter().find(|r| !all.contains_key(*r)) {
-				refuse!("There is no repository {unknown} to choose. Add it by its address.");
-			}
-			agent.repos = chosen.iter().filter_map(|r| all.remove(r)).collect();
-			let mut folders = BTreeSet::new();
-			if let Some(twice) = agent.repos.iter().find(|r| !folders.insert(r.path.to_lowercase())) {
-				refuse!("Two of these would both go in the folder {}. Choose one.", twice.path);
-			}
+			replace(&mut agent, chosen(all, &names)?, now().to_string());
 		}
 		"git-look" => {}
 		"git-off" => {
@@ -379,7 +413,7 @@ pub fn section(agent: &Agent, aegis: &Aegis, hosts: &[String], just: &str) -> Ht
 						(chips("repos", choices(agent, aegis, hosts).keys(), &agent.repos.iter().map(|r| r.name.clone()).collect::<Vec<_>>(), REPO))
 					}))
 					form method="post" action=(on_agent(agent, "git-add")) { (add_field()) div.save { button { "Add" } (did(just, "git-add", "Added")) } }
-					p { "Chosen ones are cloned in /work. A clone stays when you take its repository away here." @if agent.session { " A change counts in new conversations." } }
+					p { "Chosen ones are cloned in /work. Taking one away removes its clone, unless that has work that is not pushed." @if agent.session { " A change counts in new conversations." } }
 				}))
 			}
 			(fold("Name on commits", html! { @if named { (agent.git_name) } @else { "Not set" } }, !named || just == "git", at_once(&on_agent(agent, "git"), "", just, html! {

@@ -55,7 +55,7 @@ Messages wait while an agent is offline or your plan is at its limit. After 10 i
 
 - **Watch and correct.** Follow an agent's thinking and tool calls live. Write to it halfway, or stop it with one click.
 - **Mix harnesses and models.** Opus for the reviewer, Haiku for the morning checks, Pi on your own Ollama server.
-- **One agent can run the others.** Make it an orchestrator, and it writes their instructions and turns them on and off.
+- **One agent can run the others.** Make it an orchestrator, and it writes their instructions, gives them repositories and tools, and turns them on and off.
 - **Todos.** An agent leaves a message for later: *"check that deploy again at 9:00"*.
 - **Your phone.** Steer a Claude Code session from the Claude app, and let it use ClankYard like the rest.
 - **Share an agent.** Give people a login that shows only the agents you shared with them.
