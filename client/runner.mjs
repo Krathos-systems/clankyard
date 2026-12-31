@@ -18,6 +18,7 @@ const CONTEXT_MS = 60_000;
 const CLONE_MS = 10 * 60_000;
 const SIGN_IN_MS = 15 * 60_000; // the code lasts as long
 const SERVER_START_MS = 90_000; // the first time, npx downloads it
+const RENEW = 75; // launcher.mjs then fetches the relay's runner
 const NOT_MANAGED = /not managing this machine/;
 /** What was put in this image. */
 const installed = process.env.CLANKYARD_HARNESSES?.split(",") ?? Object.keys(harnesses);
@@ -296,6 +297,9 @@ export function putInstructions(home, harness, text, last) {
 	return { file, text };
 }
 
+/** Whether the relay has another runner than this one. Only launcher.mjs can fetch it. */
+const outdated = (work) => !!work?.runner && ![undefined, work.runner].includes(process.env.CLANKYARD_RUNNER);
+
 async function call(method, path, body) {
 	const res = await fetch(relay + path, { method, body: body && JSON.stringify(body), signal: AbortSignal.timeout(20_000) });
 	if (!res.ok) throw new Error(`the relay answered ${res.status}`);
@@ -523,6 +527,8 @@ async function main() {
 			});
 			if (work && !greeted) console.log("Connected to the relay");
 			greeted ||= !!work;
+			// Never while Claude runs: a person may be busy in a session. Off and on again also does it.
+			if (!server && outdated(work)) process.exit(RENEW);
 			if (work) off = !!work.off; // without an answer it stays as it was
 			if (off) {
 				// It signs its sessions off, and starts again when it is turned on.
@@ -643,6 +649,7 @@ async function main() {
 			// A restart looks the relay's address up again.
 			if (Date.now() - reached > UNREACHABLE_MS) process.exit(1);
 		}
+		if (!work?.turn && outdated(work)) process.exit(RENEW);
 		known = work?.turn ? undefined : work;
 		runsOn(work?.harness);
 		if (work?.signIn) {
@@ -679,6 +686,7 @@ async function main() {
 					await sleep(POLL_MS);
 				}
 			}
+			if (outdated(work)) process.exit(RENEW); // also here, for an agent that always has a next turn
 			failures = error ? failures + 1 : 0;
 			// The messages wait at the relay meanwhile: 1, 2, 4, 8, then every 15 minutes.
 			if (error) {

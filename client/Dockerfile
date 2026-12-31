@@ -36,7 +36,9 @@ COPY --chmod=0644 codex-requirements.toml /etc/codex/requirements.toml
 COPY --chmod=0644 grok-requirements.toml /etc/grok/requirements.toml
 COPY --chmod=0644 copilot-managed-settings.json /etc/github-copilot/managed-settings.json
 COPY --chmod=0644 copilot-hooks.json /etc/github-copilot/policy.d/clankyard.json
-COPY --chmod=0644 runner.mjs harnesses.mjs pi-extension.mjs /opt/clankyard/
+COPY --chmod=0644 launcher.mjs runner.mjs harnesses.mjs pi-extension.mjs /opt/clankyard/
+# The relay reads this too, and hands its runner only to images with the same number. Raise it when the runner needs something new of the image.
+ENV CLANKYARD_IMAGE=1
 COPY --chmod=0755 entrypoint.sh aegis-sync.sh clankyard-notice.sh /usr/local/bin/
 COPY --chmod=0755 install-harness.sh /usr/local/bin/install-harness
 # None in the published image: the install script adds what its user chooses. Here for Compose, with commas.

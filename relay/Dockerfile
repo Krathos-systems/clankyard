@@ -1,10 +1,12 @@
 FROM rust:1-trixie AS build
 WORKDIR /src
-COPY Cargo.toml Cargo.lock ./
+COPY relay/Cargo.toml relay/Cargo.lock ./
 # The libraries first, in a layer of their own, so a change here does not build them again.
 RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo build --release --locked && rm -r src
-COPY assets assets
-COPY src src
+COPY relay/assets assets
+COPY relay/src src
+# What it hands out to agents, where src/main.rs looks for it.
+COPY client/runner.mjs client/harnesses.mjs client/Dockerfile /client/
 RUN touch src/main.rs && cargo build --release --locked
 
 FROM debian:trixie-slim

@@ -9,6 +9,10 @@ The pictures and films in `docs/images/` show made-up agents. `banner.svg` draws
 
 - **The relay decides, the runner obeys.** The prompts, the system prompt and every rule come from `relay/`, so a change
   reaches containers on other people's machines without an update there.
+- **The relay hands out the runner too** (the user, 2026-12-31): `launcher.mjs` in the image fetches `runner.mjs` and `harnesses.mjs` at each start, and again when `/poll` names another id. So a fix there needs no
+  update on other people's machines. It gives the relay nothing new: it could already have an agent run anything. What root owns (the entrypoint, the firewall, the managed rules) stays in the image, and
+  images are never updated by themselves, because that needs Docker's socket, which is root on that machine.
+- **`CLANKYARD_IMAGE` in `client/Dockerfile` says which runner fits.** Raise it when the runner needs something new of the image, such as another version of a harness. Older images then keep the runner they came with.
 - **A machine makes its own tunnel key** and registers it with a single-use code. The code is the only thing worth stealing, and only
   until it is used.
 - **An agent is its tunnel address.** WireGuard ties a key to one `/32`, so there are no tokens. This holds only because the
