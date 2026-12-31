@@ -232,7 +232,7 @@ export async function checkServer({ url, headers, command, args = [], env }, tim
 	});
 }
 
-/** Without its keys, for the page. */
+/** For the page. The relay takes the arguments off, which can hold keys. */
 const what = ({ url, command, args = [] }) => (url ? String(url).split("?")[0] : [command, ...args].join(" ")).slice(0, 200);
 
 const READABLE = /\.md$|\/agents\/[^/]+\.toml$/;

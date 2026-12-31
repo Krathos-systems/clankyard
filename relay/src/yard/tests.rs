@@ -550,6 +550,53 @@ async fn what_a_container_reads_goes_with_the_agent() {
 }
 
 #[tokio::test]
+async fn an_argument_of_an_mcp_server_is_never_kept_or_shown() {
+	for (said, shown) in [
+		("npx -y @x/mcp@1.2 --api-key SECRET", "npx @x/mcp@1.2"),
+		("npx --api-key SECRET", "npx"),
+		("uvx git+https://SECRET@x.example/y", "uvx"),
+		("my-mcp SECRET", "my-mcp"),
+		("bash -c exec my-mcp SECRET", "bash"),
+		("https://x.example/mcp", "https://x.example/mcp"),
+		("", ""),
+	] {
+		assert_eq!(without_arguments(said), shown);
+		assert_eq!(without_arguments(shown), shown);
+	}
+	let (yard, _alone) = setup().await;
+	let old = Reported { servers: vec![Delivered { name: "x".into(), what: "my-mcp SECRET".into() }], ..Reported::default() };
+	yard.db().set::<_, _, ()>(context_key("b"), serde_json::to_string(&old).unwrap()).await.unwrap();
+	assert_eq!(yard.reported("b").await.unwrap().unwrap().servers[0].what, "my-mcp");
+	yard.report("b", old).await.unwrap();
+	assert!(!yard.db().get::<_, String>(context_key("b")).await.unwrap().contains("SECRET"));
+}
+
+#[tokio::test]
+async fn an_agent_gets_nothing_of_one_that_had_its_name() {
+	let (yard, _alone) = setup().await;
+	yard.create("c", "keyC", "").await.unwrap();
+	yard.configure("a", talk(&["b", "c"])).await.unwrap();
+	yard.send(None, "b", "old").await.unwrap();
+	yard.send(Some("a"), "b", "old from a").await.unwrap();
+	yard.remove("b").await.unwrap();
+	yard.create("b", "new", "").await.unwrap();
+	let seen = async |names: &[&str]| texts(yard.recent(Some(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>()), "", "", "").await.unwrap().0);
+	assert!(seen(&["b"]).await.is_empty() && seen(&["b", "c"]).await.is_empty());
+	assert_eq!(seen(&["a"]).await, ["old from a"], "the other one keeps its messages");
+	let a = yard.get("a").await.unwrap();
+	assert_eq!(a.peers, ["c"]);
+	assert!(!a.sent.contains_key("b"));
+	refusal(yard.send(Some("a"), "b", "hi").await);
+	yard.send(None, "b", "new").await.unwrap();
+	assert_eq!(seen(&["b"]).await, ["new"]);
+	yard.archive("b").await.unwrap();
+	assert_eq!(texts(yard.archived("b", None, "", "").await.unwrap().0), ["new"]);
+	// A name that is taken changes nothing for whoever may message it.
+	refusal(yard.create("c", "x", "").await);
+	assert_eq!(yard.get("a").await.unwrap().peers, ["c"]);
+}
+
+#[tokio::test]
 async fn clearing_moves_the_messages_to_the_archive_and_starts_a_new_conversation() {
 	let (yard, _alone) = setup().await;
 	let page = async || {
