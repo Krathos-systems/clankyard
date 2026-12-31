@@ -67,6 +67,14 @@ struct App {
 
 /* The agents' side */
 
+/// The runner that agents fetch at their start, and again when its id changes. See `client/launcher.mjs`.
+static RUNNER: LazyLock<serde_json::Value> = LazyLock::new(|| {
+	let (runner, harnesses) = (include_str!("../../client/runner.mjs"), include_str!("../../client/harnesses.mjs"));
+	let image = include_str!("../../client/Dockerfile").lines().find_map(|l| l.strip_prefix("ENV CLANKYARD_IMAGE=")).expect("the image has a number");
+	let id = &auth::digest([image, runner, harnesses].join("\0"))[..12];
+	json!({ "id": id, "image": image, "files": { "runner.mjs": runner, "harnesses.mjs": harnesses } })
+});
+
 fn read<T: serde::de::DeserializeOwned>(body: serde_json::Value) -> Result<T, Refused> {
 	serde_json::from_value(body).map_err(|e| Refused(format!("That is not good JSON: {e}")))
 }
@@ -84,6 +92,7 @@ async fn poll(app: &App, name: &str, asked: Poll) -> Result<serde_json::Value> {
 	reply["instructionsId"] = agent.instructions_id.into();
 	// The runner need not wait between two questions.
 	reply["holds"] = true.into();
+	reply["runner"] = RUNNER["id"].clone();
 	Ok(reply)
 }
 
@@ -121,6 +130,7 @@ async fn agent_request(app: &App, from: IpAddr, method: Method, uri: Uri, body: 
 			app.yard.report(&name, read::<Reported>(sent()?)?).await?;
 			Json(json!({})).into_response()
 		}
+		("GET", "/runner") => Json(&*RUNNER).into_response(),
 		("GET", "/servers") => Json(servers::wanted(&app.yard.get(&name).await?).await?).into_response(),
 		("GET", "/git") => {
 			let agent = app.yard.get(&name).await?;
@@ -956,6 +966,17 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn the_runner_comes_with_every_file_it_needs_and_the_number_of_its_image() {
+		assert!(RUNNER["image"].as_str().unwrap().parse::<u32>().is_ok() && RUNNER["id"].as_str().unwrap().len() == 12);
+		let files = RUNNER["files"].as_object().unwrap();
+		for text in files.values() {
+			for needed in text.as_str().unwrap().split("from \"./").skip(1) {
+				assert!(files.contains_key(needed.split('"').next().unwrap()), "{needed:.40}");
+			}
+		}
+	}
 
 	#[test]
 	fn users_reach_their_agents_and_nothing_else() {

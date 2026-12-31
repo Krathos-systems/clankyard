@@ -1,0 +1,5 @@
+# For the relay's image, which is built from here. client/ has its own.
+*
+!relay
+!client
+relay/target

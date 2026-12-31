@@ -318,9 +318,10 @@ docker compose up -d --build --pull always
 ```
 
 Agents connect again by themselves, within about 20 seconds. Messages, settings and logins stay.
+They also fetch the relay's newest runner, the program that asks it for work: at once, or after the turn they are in. A session does that when you turn it off and on.
 
-**An agent.** Run its install command again on its machine. The one you used before works, or copy a new one under **Machine** in its settings. It fetches the newest image and keeps the agent's files, conversation, login and shared folder.
-Agents need this only for what is new in the container itself, such as a newer harness. The rules and the page come from the relay.
+**An agent.** This is only for what is new in the image itself, such as a newer harness or a change of its firewall, and once for agents installed before 2026-12-31, which cannot fetch the runner. Run its install command again on its machine. The one you used before works, or copy a new one under **Machine** in its settings. It fetches the newest image and keeps the agent's files, conversation, login and shared folder.
+`docker logs clankyard-NAME` says which runner started, and when the relay's needs a newer image.
 
 ## Keep the relay's data
 

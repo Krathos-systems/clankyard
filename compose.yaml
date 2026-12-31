@@ -2,7 +2,9 @@ name: clankyard
 
 services:
   relay:
-    build: relay
+    build:
+      context: .
+      dockerfile: relay/Dockerfile
     init: true
     restart: unless-stopped
     cap_drop: [ALL]

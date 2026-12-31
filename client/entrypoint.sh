@@ -77,4 +77,4 @@ rm -r /run/clankyard/up
 
 umask 022
 export HOME=/home/node
-exec setpriv --reuid=node --regid=node --init-groups --inh-caps=-all --bounding-set=-all --no-new-privs tini -- node /opt/clankyard/runner.mjs
+exec setpriv --reuid=node --regid=node --init-groups --inh-caps=-all --bounding-set=-all --no-new-privs tini -- node /opt/clankyard/launcher.mjs
