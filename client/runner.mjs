@@ -670,6 +670,7 @@ async function main() {
 			const { result, error } = await turn(work);
 			console.log(`Turn ${work.turn} ${error ? `failed: ${error}` : "finished"}`);
 			// Until this arrives the relay would hand the same messages out again.
+			reached = Date.now(); // a turn can take longer than the hour that this tries
 			while (Date.now() - reached < UNREACHABLE_MS * 12) {
 				try {
 					await call("POST", "/done", { turn: work.turn, result, error });
