@@ -568,7 +568,7 @@ if (list && $(".category", list)) sortable(list, "section[data-group]:not([data-
 });
 
 /** How this browser likes the boxes of an agent's settings: in which order, and which are shut. A session has no harness, so that is in here anyway. */
-const liked = { order: ["people", "harness", "instructions", "aegis", "git", "machine", "reset"].map((id) => `set-${id}`), shut: [], ...JSON.parse(localStorage.getItem("boxes") ?? "{}") };
+const liked = { order: ["people", "harness", "instructions", "git", "mcp", "aegis", "machine", "reset"].map((id) => `set-${id}`), shut: [], ...JSON.parse(localStorage.getItem("boxes") ?? "{}") };
 const keepBoxes = () => localStorage.setItem("boxes", JSON.stringify(liked));
 const BOX = "aside#settings>.part.box";
 function shutBox(part, shut) {
