@@ -802,6 +802,41 @@ document.addEventListener("keydown", (e) => {
 	if (folder?.open) folder.open = false;
 	else $("summary", (folder || row).parentElement.closest("details"))?.focus();
 });
+/** The line beside the settings makes them wider or narrower, by mouse, finger or arrow key. Twice on it is back to normal. Each browser has its own. */
+const sash = list && document.body.appendChild(Object.assign(document.createElement("div"), { id: "sash", tabIndex: 0, title: "Drag to resize. Double-click to reset" }));
+function widen(to, keep = true) {
+	const root = document.documentElement.style;
+	to ? root.setProperty("--wide", `${to}px`) : root.removeProperty("--wide");
+	const now = $("aside#settings")?.offsetWidth;
+	if (now) sash.ariaValueNow = String(now);
+	// What it really became: beyond the limits the mouse would have to come all the way back.
+	if (keep) to ? localStorage.setItem("wide", now || to) : localStorage.removeItem("wide");
+}
+if (sash) {
+	for (const [name, value] of Object.entries({ role: "separator", "aria-orientation": "vertical", "aria-label": "Width of the settings", "aria-valuemin": 280 })) sash.setAttribute(name, value);
+	widen(+localStorage.getItem("wide"), false);
+	const hold = (on) => { sash.classList.toggle("held", on); document.body.classList.toggle("sizing", on); };
+	sash.addEventListener("pointerdown", (e) => {
+		if (e.button !== 0) return;
+		e.preventDefault(); // no text is selected
+		const listen = new AbortController(), on = { signal: listen.signal }, x = e.clientX, was = $("aside#settings").offsetWidth;
+		sash.setPointerCapture(e.pointerId);
+		hold(true);
+		sash.addEventListener("pointermove", (now) => widen(Math.max(1, was + x - now.clientX), false), on);
+		for (const type of ["pointerup", "pointercancel"]) sash.addEventListener(type, (end) => {
+			listen.abort();
+			hold(false);
+			if (end.clientX !== x) widen($("aside#settings").offsetWidth);
+		}, on);
+	});
+	sash.addEventListener("dblclick", () => widen(0));
+	sash.addEventListener("keydown", (e) => {
+		const by = { ArrowLeft: 20, ArrowRight: -20 }[e.key];
+		if (!by) return;
+		e.preventDefault();
+		widen($("aside#settings").offsetWidth + by);
+	});
+}
 const wanted = (text) => new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
 /** Marks what somebody searches in the files that are open, without a change to them. */
 function mark() {

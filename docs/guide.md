@@ -159,7 +159,7 @@ Drag or scroll to look around, and hold Ctrl or pinch to zoom. With a mouse you 
 **Hotkeys:** Ctrl+1 to Ctrl+9 open the first agent of that group in the list, counted from the top. Tab opens the next agent in the same group and Shift+Tab the one before, from the message box or when nothing is selected. Space opens the next agent with a new reply, and after those the ones that need attention; once there is text in the box it only types. Press Esc first to use
 Tab and Space as usual on that page. The keyboard icon at the bottom of the list shows them all, and there you change them or switch them off, for that browser. Some browsers keep Ctrl with a number for their own tabs: then choose other keys.
 
-An agent's settings are beside its messages, or behind the button at the top right unless the window is wide. Press the title of a box to fold it, and drag it by its title, or press Alt with the up and down arrows, to move it. That browser remembers both, for every agent:
+An agent's settings are beside its messages, or behind the button at the top right unless the window is wide. Drag the line beside them to make them wider or narrower, and double-click it to go back. Press the title of a box to fold it, and drag it by its title, or press Alt with the up and down arrows, to move it. That browser remembers all of this, for every agent:
 
 | | |
 |---|---|
