@@ -125,6 +125,7 @@ const WARN: &str = "M12 4l9 16H3zM12 10v4M12 17h.01";
 const CLOCK: &str = "M12 4a8 8 0 1 0 0 16a8 8 0 0 0 0-16zM12 8v4l3 2";
 const CRANE: &str = "M7 21V4M3 8h18M7 4l12 4M17 8v5M15 13h4v3h-4zM4 21h6";
 const LOGOUT: &str = "M10 4H5v16h5M14 8l4 4-4 4M18 12H9";
+const KEYS: &str = "M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M18 10h.01M8 14h8";
 const MINUS: &str = "M8 11h6M11 5a6 6 0 1 0 0 12a6 6 0 0 0 0-12zM15.5 15.5L20 20";
 const ZOOM: &str = "M8 11h6M11 8v6M11 5a6 6 0 1 0 0 12a6 6 0 0 0 0-12zM15.5 15.5L20 20";
 const FIT: &str = "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5";
@@ -1307,31 +1308,77 @@ fn kind_of(path: &str) -> usize {
 		}).unwrap_or(4),
 	}
 }
-/// Every file it reads, by kind. Only names: the script gets the texts from the page of `reads` when somebody opens or searches one.
+/// A folder in the tree of what an agent reads. A file has its name, what it says it is for, its path and its kind.
+#[derive(Default)]
+struct Folder<'a> {
+	folders: BTreeMap<&'a str, Folder<'a>>,
+	files: Vec<(String, String, &'a str, usize)>,
+}
+/// Where a file counts: in every repository (""), or in one. And its path from there.
+/// What a harness reads in a repository is in its first folder, or in one that starts with a dot.
+fn place(path: &str) -> (&str, &str) {
+	let Some(inside) = path.strip_prefix("/work/") else {
+		return ("", path.strip_prefix("/home/").and_then(|p| p.split_once('/')).map_or(path, |(_, rest)| rest));
+	};
+	let end = inside.find("/.").or_else(|| inside.rfind('/'));
+	match end {
+		Some(end) if !inside.starts_with('.') => (&inside[..end], &inside[end + 1..]),
+		_ => ("/work", inside),
+	}
+}
+fn tree<'a>(files: &'a [crate::yard::File]) -> BTreeMap<&'a str, Folder<'a>> {
+	let mut roots: BTreeMap<&str, Folder> = BTreeMap::new();
+	for f in files {
+		let (root, rest) = place(&f.path);
+		let (kind, (name, about, _)) = (kind_of(&f.path), front(&f.text));
+		let mut parts: Vec<&str> = rest.split('/').collect();
+		let mut label = parts.pop().unwrap_or_default();
+		// The file of every skill has the same name, so its folder is the skill.
+		if kind == 1 && let Some(folder) = parts.pop() { label = folder; }
+		let folder = parts.into_iter().fold(roots.entry(root).or_default(), |at, part| at.folders.entry(part).or_default());
+		folder.files.push((if [1, 2].contains(&kind) && !name.is_empty() { name } else { label.into() }, about, &f.path, kind));
+	}
+	roots
+}
+/// Folders with only one folder in them share a row.
+fn joined<'a>(name: &str, mut folder: &'a Folder<'a>) -> (String, &'a Folder<'a>) {
+	let mut name = name.to_string();
+	while let (true, 1, Some((more, next))) = (folder.files.is_empty(), folder.folders.len(), folder.folders.first_key_value()) {
+		name = format!("{name}/{more}");
+		folder = next;
+	}
+	(name, folder)
+}
+fn branches(folder: &Folder, page: &str) -> Html {
+	html! {
+		@for (name, inner) in &folder.folders {
+			@let (name, inner) = joined(name, inner);
+			details open { summary { (icon(NEXT)) span { (name) "/" } } div { (branches(inner, page)) } }
+		}
+		@for (name, about, path, kind) in &folder.files {
+			a class={ "k" (kind) } href=(page) data-file=(path) title=(about) { (icon(FILE)) span { (name) } }
+		}
+	}
+}
+/// Every file it reads, as a tree. Only names: the script gets the texts from the page of `reads` when somebody opens or searches one.
 fn files(a: &Agent, reported: Option<&Reported>) -> Html {
 	let page = format!("/agents/{}{READS}", a.name);
 	let Some(r) = reported.filter(|r| !r.files.is_empty()) else { return html! { p { a href=(page) { "What this agent reads" } } } };
+	let roots = tree(&r.files);
 	html! {
 		div.files data-files=(page) data-at=(r.at) {
 			input type="search" hidden aria-label="Search its files" placeholder="Search its files" autocomplete="off";
-			@for (kind, label) in KINDS.iter().enumerate() {
-				@let these: Vec<_> = r.files.iter().filter(|f| kind_of(&f.path) == kind).collect();
-				@if !these.is_empty() {
-					section {
-						h4 { (label) " " small { (these.len()) } }
-						@for f in these {
-							@let (name, about, _) = front(&f.text);
-							@let (folder, file) = f.path.rsplit_once('/').unwrap_or(("", &f.path));
-							@let name = match kind { 1 if name.is_empty() => folder.rsplit('/').next().unwrap_or_default(), 1 | 2 if !name.is_empty() => &name, _ => file };
-							details.fold.doc data-file=(f.path) {
-								summary { span { b { (name) } small { @if about.is_empty() { (folder) } @else { (about) } } } (icon(NEXT)) }
-								div { code { (f.path) } a href=(page) { "Read it" } }
-							}
-						}
+			div.tree role="group" aria-label="Files it reads" {
+				@for (root, folder) in &roots {
+					details.root open[root.is_empty() || roots.len() <= 4] {
+						summary { (icon(NEXT)) span { @if root.is_empty() { "Global" } @else if *root == "project" { "Shared folder" } @else if *root == "/work" { "Its work folder" } @else { (root) } } small { @if root.is_empty() { "In every repository" } @else { "This repository only" } } }
+						div { (branches(folder, &page)) }
 					}
 				}
 			}
+			p.sorts { @for (kind, label) in KINDS.iter().enumerate() { @if r.files.iter().any(|f| kind_of(&f.path) == kind) { span class={ "k" (kind) } { (label) } } } }
 			p.none role="status" hidden { "No file has that in it." }
+			div.shown hidden {}
 			p { a href=(page) { "Everything this agent reads" } ", with ClankYard's own rules and tools." }
 		}
 	}
@@ -1347,7 +1394,7 @@ pub fn own_instructions(a: &Agent, kept: Option<String>, reported: Option<&Repor
 		@if linked { p { "Aegis writes its instructions and skills, from its role and teams. Change them there." } }
 		@else {
 			form method="post" action=(on_agent(a, "instructions")) {
-				label { "What it always reads first" textarea.code-text name="text" rows="14" maxlength="20000" spellcheck="false" placeholder="Who it is, how it works, what it must never do" { "\n" (text) } }
+				label { "Global instructions" textarea.code-text name="text" rows="14" maxlength="20000" spellcheck="false" placeholder="Who it is, how it works, what it must never do" { "\n" (text) } }
 				div.save { button { "Save" } (saved(just, "instructions")) }
 			}
 			p { "Kept in its container as " code { "~/" (file) } ". " @if a.session { "Counts in new conversations. Sync instructions gives it to open ones too." } @else { "Counts from its next message." } }
@@ -1762,6 +1809,8 @@ pub fn page(view: &View, endpoints: &[String], aegis: &Aegis, more: &More, just:
 				@if admin {
 					a.icon href=(SERVER[0].0) aria-label="Server settings" title="Server settings" aria-current=[SERVER.iter().any(|(path, _)| *path == view.path).then_some("page")] { (icon(SERVERS)) }
 				}
+				// The script shows it: without that there are none.
+				button.icon #keys type="button" hidden aria-label="Hotkeys" title="Hotkeys" { (icon(KEYS)) }
 				(logout(html! { (icon(LOGOUT)) span.vh { "Log out" } }))
 			}
 		}
@@ -2009,6 +2058,23 @@ mod tests {
 		for (path, kind) in [("/work/agents/CLAUDE.md", 0), ("/home/node/.claude/skills/ship/SKILL.md", 1), ("/home/node/.claude/skills/ship/more.md", 4), ("/work/memory/.claude/agents/x.md", 2), ("/home/node/.claude/projects/p/memory/MEMORY.md", 3), ("/work/x/.claude/rules/a.md", 0)] {
 			assert_eq!(kind_of(path), kind, "{path}");
 		}
+	}
+
+	#[test]
+	fn files_are_in_a_tree_of_what_counts_everywhere_and_in_one_repository() {
+		for (path, root, rest) in [
+			("/home/node/.claude/CLAUDE.md", "", ".claude/CLAUDE.md"), ("/work/acme/app/.claude/skills/x/SKILL.md", "acme/app", ".claude/skills/x/SKILL.md"), ("/work/acme/app/CLAUDE.md", "acme/app", "CLAUDE.md"),
+			("/work/project/AGENTS.md", "project", "AGENTS.md"), ("/work/CLAUDE.md", "/work", "CLAUDE.md"), ("/work/.claude/CLAUDE.md", "/work", ".claude/CLAUDE.md"), ("Added by the container", "", "Added by the container"),
+		] {
+			assert_eq!(place(path), (root, rest), "{path}");
+		}
+		let file = |path: &str, text: &str| crate::yard::File { path: path.into(), text: text.into() };
+		let there = Reported { files: vec![file("/home/node/.claude/skills/ship/SKILL.md", "---\nname: send\ndescription: a <b>\n---\n"), file("/work/app/.claude/skills/<i>/SKILL.md", "")], ..Reported::default() };
+		let page = files(&Agent { name: "a".into(), ..Agent::default() }, Some(&there)).into_string();
+		for part in ["Global", ">app<", ".claude/skills/<", ">send<", "title=\"a &lt;b&gt;\"", "&lt;i&gt;<", "class=\"k1\""] {
+			assert!(page.contains(part), "{part}: {page}");
+		}
+		assert!(!page.contains("SKILL.md<") && !page.contains("<i>") && !page.contains("Subagents"));
 	}
 
 	#[test]

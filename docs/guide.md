@@ -124,7 +124,7 @@ A red **!** is a problem that stops it; a plain **!** is a notice from Aegis. Ag
 under **Needs attention**, unless you put them in a category. A white dot means that an agent answered a person since you last opened it in this browser.
 
 **A category** is a name on agents. Drag an agent in that list onto another one, or onto **New category** at the bottom, which shows while you drag; without a mouse, use
-**Category** in the agent's settings. It stays when it has no agents, until you delete it. Every administrator sees the same ones; users see none. Point at an agent in the list for a button to its settings. Drag a category by its name to another place in the list, or use **Move up** and **Move down** on its page; every administrator sees the same order. Press its name to change it for all its agents at once:
+**Category** in the agent's settings. It stays when it has no agents, until you delete it. Every administrator sees the same ones; users see none. Point at an agent in the list for a button to its settings. Drag a category by its name to another place in the list: the others make room while you hold it, and Esc puts it back. Or use **Move up** and **Move down** on its page; every administrator sees the same order. Press its name to change it for all its agents at once:
 
 - **Agents**: who is in it, and whether **everyone here can message each other**. That comes on top of what each agent may do by itself, and ends when it leaves.
 - **Repositories for everyone**: a click gives a repository to all of them, or takes it from all. "3 of 5" means that some have it. Their other repositories stay.
@@ -154,6 +154,11 @@ Drag the dot at the edge of a card to another card to let the two message each o
 Drag or scroll to look around, and hold Ctrl or pinch to zoom. With a mouse you can move the cards, and a whole frame by its name; that browser remembers it until you press
 **Tidy up**. Drop a card in the frame of a category to move the agent there, or outside every frame to take it out of its category. Machines with the same name share a frame.
 
+**Fold a group** in the list with the arrow before its name. It then says how many agents it has, with a dot when one works (amber), has a new reply (white) or needs attention (red). Your browser remembers it.
+
+**Hotkeys:** Ctrl+1 to Ctrl+9 open the first agent of that group in the list, counted from the top. Tab opens the next agent in the same group and Shift+Tab the one before, from the message box or when nothing is selected. Press Esc first to use
+Tab as usual on that page. The keyboard icon at the bottom of the list shows them all, and there you change them or switch them off, for that browser. Some browsers keep Ctrl with a number for their own tabs: then choose other keys.
+
 An agent's settings are beside its messages, or behind the button at the top right unless the window is wide. Press the title of a box to fold it, and drag it by its title, or press Alt with the up and down arrows, to move it. That browser remembers both, for every agent:
 
 | | |
@@ -171,8 +176,9 @@ An agent's settings are beside its messages, or behind the button at the top rig
 | **Machine** | The Claude account it is signed in with, the machine and folder it runs on, its address, and a new install command for another machine |
 | **Reset or delete** | Forget the conversation (not for sessions), delete waiting messages, delete the agent |
 
-**Instructions and skills** lists the instructions, skills, subagents and memory in the container, also those of its repositories. Press one to read it, as **Preview** or as the **Markdown** itself, with long lines
-wrapped or not. The search looks in names and texts. **Everything this agent reads** opens a page that also has ClankYard's rules and the tools. Only administrators see these. The container reports its files within a minute
+**Instructions and skills** shows the instructions, skills, subagents and memory in the container as a tree. **Global** counts in every repository; below it is each repository with files of its own. Press a file to read it under the tree,
+as **Preview** or as the **Markdown** itself, with long lines wrapped or not. The search looks in names and texts. You write the global instructions here, unless Aegis does; those of a repository are changed in that repository.
+**Everything this agent reads** opens a page that also has ClankYard's rules and the tools. Only administrators see these. The container reports its files within a minute
 after a change. Not shown: the harness's own instructions, a `CLAUDE.md` deeper in a repository, and files brought in with `@`.
 
 A checkmark means it is set. Red at **Aegis** means that the connection fails, or that it no longer accepts the key: the key was

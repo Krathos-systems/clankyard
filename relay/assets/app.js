@@ -48,12 +48,14 @@ function markUnread() {
 		a.classList.toggle("unread", is);
 		if (is && !$(".vh.reply", a)) a.append(Object.assign(document.createElement("span"), { className: "vh reply", textContent: " New reply" }));
 	}
+	folds();
 	localStorage.setItem("seen", JSON.stringify(seen));
 	document.title = unread ? `(${unread}) ${title}` : title;
 }
 
 /** Local times, and a line above the first message of each day. */
 function dress(region) {
+	if (region.id === "list") folds();
 	pick(region);
 	tell(region);
 	const line = (li, d) => li.before(Object.assign(document.createElement("li"), { className: "day", textContent: d }));
@@ -91,7 +93,7 @@ function freshen(next) {
 	for (const now of all("[data-live]", next))
 		for (const old of all(`[data-live="${CSS.escape(now.dataset.live)}"]`)) if (old.innerHTML !== now.innerHTML) { old.innerHTML = now.innerHTML; tell(old); }
 }
-const keyOf = (e) => (e.matches(".picks input") ? e.value : null) ?? e.getAttribute("href") ?? e.dataset.copy ?? (e.matches("summary") ? e.parentElement.dataset.step : e.form && e.form.getAttribute("action"));
+const keyOf = (e) => (e.matches(".picks input") ? e.value : null) ?? e.getAttribute("href") ?? e.dataset.copy ?? e.dataset.fold ?? (e.matches("summary") ? e.parentElement.dataset.step : e.form && e.form.getAttribute("action"));
 
 /** The harnesses that somebody chose for the install command. The thread is drawn again and again, so they are kept here. */
 let picked;
@@ -214,7 +216,10 @@ async function update() {
 	const next = parse(html);
 	for (const region of regions) {
 		const now = next.getElementById(region.id)?.innerHTML;
-		if (now !== undefined && now !== sent.get(region) && !inUse(region)) swap(region, now);
+		if (now === undefined || now === sent.get(region) || inUse(region)) continue;
+		// What somebody just moved is seen to move.
+		if (region === list && Date.now() < hurryUntil) glide(() => all("section :is(h2,p,li)", list), () => swap(region, now), (e) => $("[data-agent]", e)?.dataset.agent ?? e.dataset.name ?? `below ${e.previousElementSibling?.dataset.name}`);
+		else swap(region, now);
 	}
 	freshen(next);
 	const beside = opened()?.dataset.path, its = beside?.startsWith("/agents/") && (await live(beside));
@@ -322,7 +327,7 @@ function renew(next, own) {
 async function newServers(next) {
 	const old = $("[data-servers]"), now = old && $(`[data-servers="${CSS.escape(old.dataset.servers)}"]`, next);
 	// What was clicked is still on its way: the next refresh looks again.
-	if (!now || now.textContent === old.textContent || $("form[data-sent]")) return;
+	if (!now || now.textContent === old.textContent || carried || $("form[data-sent]")) return;
 	const r = await fetch(opened()?.dataset.path ?? location.pathname + location.search).catch(() => null);
 	if (r?.ok && !r.redirected && old.isConnected && !$("form[data-sent]")) renew(parse(await r.text()));
 }
@@ -521,50 +526,148 @@ list?.addEventListener("drop", async (e) => {
 });
 document.addEventListener("dragend", () => { if (dragged) endDrag(); });
 
-/* What can be dragged to another place among its like: categories in the list, and the boxes of the settings. */
+/* What can be moved to another place among its like: categories in the list, and the boxes of the settings. */
 
+const calm = matchMedia("(prefers-reduced-motion:reduce)");
+const SLIDE = { duration: 180, easing: "ease-out" };
+/** Does `change`. What stands elsewhere afterwards slides there. `key` says which is which when they are new elements. */
+function glide(items, change, key = (e) => e) {
+	const seen = () => items().filter((e) => e.offsetHeight && e !== carried);
+	const was = new Map(seen().map((e) => [key(e), e.getBoundingClientRect().top]));
+	change();
+	if (!calm.matches) for (const e of seen()) {
+		for (const a of e.getAnimations()) a.cancel();
+		const by = was.get(key(e)) - e.getBoundingClientRect().top;
+		if (by) e.animate({ transform: [`translateY(${by}px)`, "none"] }, SLIDE);
+	}
+}
+
+/** What somebody holds now. */
 let carried = null;
-/** `item` has the place, `handle` is what somebody takes it by. `done` gets what moved, the item it was dropped on, and whether it goes after that. */
+/**
+ * `item` has the place, `handle` is what somebody takes it by. It follows the mouse, and the others make room. Meanwhile they all show
+ * only their title, or a long one would be in the way. `done` keeps the new order, and says whether that worked. Not by finger: that scrolls.
+ */
 function sortable(root, item, handle, done) {
-	const end = () => {
-		carried = null;
-		for (const e of all(".before,.after", root)) e.classList.remove("before", "after");
-	};
-	root.addEventListener("dragstart", (e) => {
-		const from = e.target.closest?.(handle)?.closest(item);
+	root.addEventListener("dragstart", (e) => { if (e.target.closest?.(handle)) e.preventDefault(); });
+	root.addEventListener("pointerdown", (e) => {
+		const from = e.button === 0 && e.pointerType !== "touch" && !carried && e.target.closest?.(handle)?.closest(item);
 		if (!from) return;
-		carried = { from, done };
-		e.dataTransfer.effectAllowed = "move";
-		e.dataTransfer.setData("text/plain", "");
+		const parent = from.parentElement, home = from.nextElementSibling, grab = e.clientY - from.getBoundingClientRect().top;
+		const listen = new AbortController(), on = { signal: listen.signal, capture: true };
+		let y = e.clientY, by = 0;
+		const like = (e) => (e?.matches(item) ? e : null);
+		const middle = (e) => e.offsetTop + e.offsetHeight / 2;
+		const follow = () => {
+			by += y - grab - from.getBoundingClientRect().top;
+			from.style.translate = `0 ${by}px`;
+		};
+		const move = () => {
+			follow();
+			for (;;) {
+				const next = like(from.nextElementSibling), last = like(from.previousElementSibling), at = middle(from) + by;
+				// The other one goes past it: an element that moves itself loses the pointer.
+				if (next && at > middle(next)) glide(() => [next], () => from.before(next));
+				else if (last && at < middle(last)) glide(() => [last], () => from.after(last));
+				else break;
+				follow();
+			}
+			from.scrollIntoView({ block: "nearest" });
+			follow();
+		};
+		const end = async (back) => {
+			listen.abort();
+			if (!carried) return;
+			// The button that was let go is no click.
+			const no = (e) => { e.preventDefault(); e.stopPropagation(); };
+			addEventListener("click", no, { capture: true, once: true });
+			setTimeout(() => removeEventListener("click", no, true));
+			const top = from.getBoundingClientRect().top;
+			const putBack = () => glide(() => [...parent.children], () => parent.insertBefore(from, home));
+			if (back) putBack();
+			from.style.translate = "";
+			by = top - from.getBoundingClientRect().top;
+			if (!calm.matches) await from.animate({ translate: [`0 ${by}px`, "0 0"] }, SLIDE).finished;
+			from.classList.remove("carried");
+			glide(() => [...parent.children], () => parent.classList.remove("carrying"));
+			from.scrollIntoView({ block: "nearest" });
+			if (!calm.matches) from.animate({ boxShadow: ["0 0 0 2px var(--focus)", "0 0 0 2px transparent"] }, 700);
+			try {
+				if (!back && from.nextElementSibling !== home && !(await done(from))) putBack();
+			} finally {
+				carried = null;
+			}
+		};
+		addEventListener("pointermove", (now) => {
+			y = now.clientY;
+			if (!carried) {
+				if (Math.hypot(now.clientX - e.clientX, y - e.clientY) < 5) return;
+				carried = from;
+				from.setPointerCapture(e.pointerId);
+				from.classList.add("carried");
+				glide(() => [...parent.children], () => parent.classList.add("carrying"));
+			}
+			move();
+		}, on);
+		addEventListener("pointerup", () => end(false), on);
+		addEventListener("pointercancel", () => end(true), on);
+		addEventListener("keydown", (e) => {
+			if (e.key !== "Escape" || !carried) return;
+			e.preventDefault();
+			e.stopPropagation();
+			end(true);
+		}, on);
 	});
-	const over = (e) => carried?.done === done && e.target.closest?.(item);
-	const after = (to, e) => { const { top, height } = to.getBoundingClientRect(); return e.clientY > top + height / 2; };
-	root.addEventListener("dragover", (e) => {
-		const to = over(e);
-		for (const o of all(".before,.after", root)) if (o !== to) o.classList.remove("before", "after");
-		if (!to) return;
-		e.preventDefault();
-		to.classList.toggle("after", after(to, e));
-		to.classList.toggle("before", !after(to, e));
-	});
-	root.addEventListener("drop", (e) => {
-		const to = over(e);
-		if (!to) return;
-		e.preventDefault();
-		const { from } = carried, later = after(to, e);
-		end();
-		if (to !== from) done(from, to, later);
-	});
-	root.addEventListener("dragend", () => { if (carried?.done === done) end(); });
 }
 // The order is the same for every administrator, so the relay keeps it.
-if (list && $(".category", list)) sortable(list, "section[data-group]:not([data-group=''])", ".category", async (from, to, later) => {
-	const category = from.dataset.group, before = (later ? to.nextElementSibling?.dataset.group : to.dataset.group) ?? "";
-	if (before === category) return;
+if (list && $(".drops", list)) sortable(list, "section[data-group]:not([data-group=''])", ".category", async (from) => {
+	const category = from.dataset.group, before = from.nextElementSibling?.dataset.group ?? "";
 	const why = await fetch("/category/move", { method: "POST", body: new URLSearchParams({ category, before }), redirect: "manual", signal: AbortSignal.timeout(3e4) }).then(failed, () => UNSURE);
-	if (why) return alert(why);
-	say(`${category} moved`);
-	await hurry();
+	if (why) alert(why);
+	else say(`${category} moved`);
+	setTimeout(hurry);
+	return !why;
+});
+
+/* Every group in the list can be folded, in this browser. */
+
+const folded = new Set(JSON.parse(localStorage.getItem("folded") ?? "[]"));
+/** The groups of the list from top to bottom, each with its heading, its name and the links to its agents. */
+const groups = () => all("#list section h2").map((h2) => {
+	const { group } = h2.closest("section").dataset;
+	h2.dataset.name ??= group || h2.textContent.trim();
+	let ul = h2.nextElementSibling;
+	while (ul?.matches("p")) ul = ul.nextElementSibling;
+	return { h2, name: h2.dataset.name, key: (group ? "of " : "") + h2.dataset.name, agents: ul?.matches("ul") ? all("a[data-agent]", ul) : [] };
+});
+function fold(key, shut) {
+	folded[shut ? "add" : "delete"](key);
+	localStorage.setItem("folded", JSON.stringify([...folded]));
+}
+/** Gives each group its button. A folded one says how many are in it, and whether one of them works, has something new or needs somebody. */
+function folds() {
+	for (const { h2, name, key, agents } of groups()) {
+		let button = $(".caret", h2), note = $(".tally", h2);
+		if (!button) {
+			button = Object.assign(document.createElement("button"), { type: "button", className: "caret", ariaLabel: name });
+			button.dataset.fold = key;
+			note = Object.assign(document.createElement("small"), { className: "tally" });
+			h2.prepend(button);
+			h2.append(note);
+		}
+		const shut = folded.has(key), has = (what) => agents.some((a) => $(what, a) || a.matches(what));
+		h2.classList.toggle("folded", shut);
+		button.ariaExpanded = String(!shut);
+		const signs = [["busy", "working", ".av .busy"], ["unseen", "new reply", ".unread"], ["stuck", "needs attention", ".mark:not(.mild)"]].filter(([, , what]) => has(what));
+		const html = shut ? `${agents.length}${signs.map(([sign, text]) => `<i class="${sign}" title="${text}"></i><span class="vh">, ${text}</span>`).join("")}` : "";
+		if (note.innerHTML !== html) note.innerHTML = html;
+	}
+}
+list?.addEventListener("click", (e) => {
+	const key = e.target.closest(".caret")?.dataset.fold;
+	if (!key) return;
+	fold(key, !folded.has(key));
+	glide(() => all("section :is(h2,p,li)", list), folds);
 });
 
 /** How this browser likes the boxes of an agent's settings: in which order, and which are shut. A session has no harness, so that is in here anyway. */
@@ -584,7 +687,6 @@ function boxes() {
 		const button = Object.assign(document.createElement("button"), { type: "button", title: "Drag to move, or Alt with the up and down arrows" });
 		button.append(...h3.childNodes);
 		h3.append(button);
-		h3.draggable = true;
 		shutBox(part, liked.shut.includes(part.id));
 	}
 	const at = (part) => { const i = liked.order.indexOf(part.id); return i < 0 ? 1e3 : i; };
@@ -592,17 +694,16 @@ function boxes() {
 	// Not for nothing: what moves loses the focus.
 	if (sorted.some((part, i) => part !== parts[i])) parts[0].parentElement.append(...sorted);
 }
-function moveBox(from, to, later) {
-	const ids = all(BOX).map((part) => part.id).filter((id) => id !== from.id);
-	ids.splice(ids.indexOf(to.id) + later, 0, from.id);
+/** Keeps the order that the boxes have now. */
+function keepOrder(moved) {
+	const ids = all(BOX).map((part) => part.id), next = ids.values();
 	// What is not on this page keeps its place.
-	const next = ids.values();
 	liked.order = [...new Set([...liked.order, ...ids])].map((id) => (ids.includes(id) ? next.next().value : id));
 	keepBoxes();
-	boxes();
-	say(`${$("h3", from).textContent} is now number ${ids.indexOf(from.id) + 1}`);
+	say(`${$("h3", moved).textContent} is now number ${ids.indexOf(moved.id) + 1}`);
+	return true;
 }
-sortable(document, BOX, `${BOX}>h3`, moveBox);
+sortable(document, BOX, `${BOX}>h3`, keepOrder);
 document.addEventListener("click", (e) => {
 	const part = e.target.closest(`${BOX}>h3>button`)?.closest(BOX);
 	if (!part) return;
@@ -617,7 +718,8 @@ document.addEventListener("keydown", (e) => {
 	e.preventDefault();
 	const later = e.key === "ArrowDown", to = all(BOX)[all(BOX).indexOf(part) + (later ? 1 : -1)];
 	if (!to) return;
-	moveBox(part, to, later);
+	glide(() => all(BOX), () => (later ? to.after(part) : to.before(part)));
+	keepOrder(part);
 	$("h3>button", part).focus();
 });
 
@@ -658,29 +760,49 @@ function textsOf(files) {
 	}
 	return texts.get(key);
 }
-// Capture: this event does not bubble.
-document.addEventListener("toggle", async (e) => {
-	const doc = e.target;
-	if (!doc.open || !doc.matches(".files .doc")) return;
-	const link = $(":scope>div>a", doc);
-	if (link) {
-		link.ariaBusy = "true";
-		const file = (await textsOf(doc.closest(".files")))?.get(doc.dataset.file)?.cloneNode(true);
-		link.ariaBusy = null;
-		if (!file || !link.isConnected) return; // the link stays
-		viewer(file);
-		link.replaceWith(file);
-		viewAs();
-	}
+/** The file somebody chose in the tree. */
+let shown;
+async function show(files, path) {
+	shown = path;
+	const leaf = all(".tree a", files).find((a) => a.dataset.file === path), box = $(".shown", files);
+	if (!leaf) return;
+	for (const a of all(".tree a", files)) a.ariaCurrent = a === leaf ? "true" : null;
+	leaf.ariaBusy = "true";
+	const file = (await textsOf(files))?.get(path)?.cloneNode(true);
+	leaf.ariaBusy = null;
+	if (shown !== path || !leaf.isConnected) return;
+	const [name, about, where] = ["h4", "p", "code"].map((tag) => document.createElement(tag));
+	[name.textContent, about.textContent, where.textContent] = [leaf.textContent, leaf.title, path];
+	box.replaceChildren(name, ...(leaf.title ? [about] : []), where, file ?? Object.assign(document.createElement("p"), { className: "error", textContent: "Could not read it. Try again." }));
+	box.hidden = false;
+	if (file) viewer(file);
+	viewAs();
 	mark();
-}, true);
+}
+document.addEventListener("click", (e) => {
+	const leaf = e.target.closest(".tree a");
+	if (!leaf || e.ctrlKey || e.metaKey || e.shiftKey) return;
+	e.preventDefault();
+	show(leaf.closest(".files"), leaf.dataset.file).then(() => $(".shown", leaf.closest(".files"))?.scrollIntoView({ block: "nearest" }));
+});
+// The arrows do what they do in every tree.
+document.addEventListener("keydown", (e) => {
+	const row = e.target.closest?.(".tree :is(summary,a)"), step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+	if (!row || e.altKey || e.ctrlKey || !(step || ["ArrowLeft", "ArrowRight"].includes(e.key))) return;
+	e.preventDefault();
+	const rows = all("summary,a", row.closest(".tree")).filter((r) => r.offsetHeight), folder = row.matches("summary") && row.parentElement;
+	if (step) return rows[rows.indexOf(row) + step]?.focus();
+	if (e.key === "ArrowRight") return folder && !folder.open ? void (folder.open = true) : folder && rows[rows.indexOf(row) + 1]?.focus();
+	if (folder?.open) folder.open = false;
+	else $("summary", (folder || row).parentElement.closest("details"))?.focus();
+});
 const wanted = (text) => new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
 /** Marks what somebody searches in the files that are open, without a change to them. */
 function mark() {
 	const ranges = [];
 	for (const files of all(".files")) {
 		const text = $("input[type=search]", files).value.trim();
-		if (text) for (const box of all(".doc[open]:not([hidden]) .file>:is(.text,pre)", files)) {
+		if (text) for (const box of all(".shown .file>:is(.text,pre)", files)) {
 			if (!box.offsetHeight) continue;
 			const walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT), first = ranges.length;
 			for (let node; (node = walk.nextNode());) for (const hit of node.data.matchAll(wanted(text))) {
@@ -698,18 +820,25 @@ function mark() {
 document.addEventListener("input", async (e) => {
 	const files = e.target.matches("[type=search]") && e.target.closest(".files");
 	if (!files) return;
-	const found = e.target.value.trim() && (await textsOf(files)), text = e.target.value.trim(), docs = all(".doc", files);
-	for (const doc of docs) {
-		const file = found && found.get(doc.dataset.file), inside = file && $(":scope>pre", file).textContent;
-		doc.hidden = !!text && !wanted(text).test(`${doc.dataset.file}\n${$("summary", doc).textContent}\n${inside || ""}`);
+	const text = e.target.value.trim(), found = text && (await textsOf(files)), leaves = all(".tree a", files);
+	// Typed on meanwhile: the last one counts.
+	if (text !== e.target.value.trim()) return;
+	for (const leaf of leaves) {
+		const file = found && found.get(leaf.dataset.file), inside = file ? $(":scope>pre", file).textContent : "";
+		leaf.hidden = !!text && !wanted(text).test(`${leaf.dataset.file}\n${leaf.textContent}\n${leaf.title}\n${inside}`);
 	}
-	$(".none", files).hidden = docs.some((d) => !d.hidden);
+	for (const folder of all(".tree details", files)) {
+		folder.hidden = all("a", folder).every((a) => a.hidden);
+		if (text && !folder.hidden) folder.open = true;
+	}
+	$(".none", files).hidden = leaves.some((a) => !a.hidden);
 	mark();
 });
 /** What needs the script, in settings that are new on the page. */
 function dressSettings() {
 	boxes();
 	for (const input of all(".files>input")) input.hidden = false;
+	for (const files of all(".files")) if (shown && $(".shown", files).hidden) show(files, shown);
 }
 for (const file of all(".reads .file")) viewer(file);
 viewAs();
@@ -728,6 +857,110 @@ if (write) {
 		e.preventDefault();
 		write.requestSubmit();
 	});
+}
+
+/* Hotkeys: to a group of the list, and through its agents. Each browser has its own. */
+
+const USUAL = { next: "Tab", back: "Shift+Tab", ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [`group${n}`, `Ctrl+${n}`])) };
+const keys = { ...USUAL, ...JSON.parse(localStorage.getItem("hotkeys") ?? "{}") };
+/** What is pressed, such as "Ctrl+1", or "" while it is only Ctrl. Digits by their place: some keyboards need Shift for them. */
+function combo(e) {
+	if (["Control", "Shift", "Alt", "AltGraph", "Meta"].includes(e.key)) return "";
+	const key = /^(Digit|Numpad)\d$/.test(e.code) ? e.code.at(-1) : e.key === " " ? "Space" : e.key.length === 1 ? e.key.toUpperCase() : e.key;
+	return [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Cmd", key].filter(Boolean).join("+");
+}
+/** Without Ctrl, Alt or Cmd, such as Tab. Those keep their own work wherever something else has the focus. */
+const plain = (pressed) => !/^(Ctrl|Alt|Cmd)\+/.test(pressed);
+/** Where somebody goes: the next press counts from there, also before that page is here. */
+let ahead = null, released = false;
+function visit({ key, agents }, a) {
+	if (a.ariaCurrent === "page" && !ahead) return void (write && $("textarea", write).focus({ preventScroll: true }));
+	ahead = a.dataset.agent;
+	setTimeout(() => { ahead = null; }, 5000);
+	if (folded.has(key)) { fold(key, false); folds(); }
+	for (const old of all("#list [aria-current]")) old.ariaCurrent = null;
+	a.ariaCurrent = "page";
+	a.scrollIntoView({ block: "nearest" });
+	sessionStorage.setItem("arrived", "1");
+	location.assign(a.href);
+}
+document.addEventListener("keydown", (e) => {
+	if (e.defaultPrevented || e.isComposing || e.repeat || carried || !list || $("dialog[open],#menu")) return;
+	// A way out for who needs Tab to reach the rest of the page.
+	if (e.key === "Escape") released = true;
+	const pressed = combo(e), does = pressed && Object.keys(keys).find((id) => keys[id] === pressed);
+	if (!does || (plain(pressed) && (released || ![document.body, thread, write && $("textarea", write)].includes(document.activeElement)))) return;
+	const every = groups();
+	if (does.startsWith("group")) {
+		const group = every[does.slice(5) - 1];
+		if (!group) return;
+		e.preventDefault();
+		if (group.agents[0]) visit(group, group.agents[0]);
+		else say(`${group.name} has no agents`);
+		return;
+	}
+	const here = ahead ?? $("#list a[data-agent][aria-current]")?.dataset.agent, group = every.find((g) => g.agents.some((a) => a.dataset.agent === here));
+	if (!group) return;
+	e.preventDefault();
+	const at = group.agents.findIndex((a) => a.dataset.agent === here);
+	visit(group, group.agents.at((at + (does === "next" ? 1 : -1)) % group.agents.length));
+});
+if (sessionStorage.getItem("arrived")) {
+	sessionStorage.removeItem("arrived");
+	if (write) $("textarea", write).focus({ preventScroll: true });
+}
+// The back button brings the page as it was left, with the next agent chosen.
+addEventListener("pageshow", (e) => { if (e.persisted && ahead) { ahead = null; sent.delete(list); refresh(); } });
+
+function hotkeys() {
+	const box = Object.assign(document.createElement("dialog"), { className: "keys" }), rows = document.createElement("ul"), told = document.createElement("p");
+	box.innerHTML = `<h2 id="keys-title">Hotkeys</h2><p>Press one to change it, then the new keys. Backspace switches it off.</p>`;
+	box.setAttribute("aria-labelledby", "keys-title");
+	told.setAttribute("role", "status");
+	let asked = null;
+	const names = () => [["next", "Next agent in the category"], ["back", "Previous agent in the category"], ...groups().map((g, i) => [`group${i + 1}`, g.name])];
+	const draw = () => rows.replaceChildren(...names().map(([id, name]) => {
+		const li = document.createElement("li"), button = Object.assign(document.createElement("button"), { type: "button", textContent: asked === id ? "Press keys…" : keys[id] || "None", ariaLabel: `${name}: ${keys[id] || "none"}` });
+		button.classList.toggle("asked", asked === id);
+		button.onclick = () => { asked = id; told.textContent = ""; draw(); $(".asked", rows).focus(); };
+		li.append(name, button);
+		return li;
+	}));
+	const set = (id, to) => {
+		asked = null;
+		keys[id] = to;
+		localStorage.setItem("hotkeys", JSON.stringify(Object.fromEntries(Object.entries(keys).filter(([id, k]) => k !== USUAL[id]))));
+		draw();
+		all("button", rows)[names().findIndex(([each]) => each === id)]?.focus();
+	};
+	box.addEventListener("keydown", (e) => {
+		if (!asked) return;
+		e.preventDefault();
+		const pressed = combo(e), name = pressed && names().find(([id]) => id !== asked && keys[id] === pressed)?.[1];
+		if (!pressed) return;
+		if (pressed === "Escape") set(asked, keys[asked]);
+		else if (["Backspace", "Delete"].includes(pressed)) set(asked, "");
+		else if (plain(pressed) && !/^(Shift\+)?(Tab|F\d+)$/.test(pressed)) told.textContent = "Use Ctrl or Alt with it, or it gets in the way when you type.";
+		else if (name) told.textContent = `${pressed} is already for ${name}.`;
+		else { told.textContent = ""; set(asked, pressed); }
+	});
+	box.addEventListener("cancel", (e) => { if (asked) e.preventDefault(); });
+	const why = Object.assign(document.createElement("p"), { textContent: "Tab goes to the next agent from the message box, or when nothing is selected. Press Esc first to use it as usual on that page. If a key does nothing, your browser keeps it for itself: choose another. This browser remembers them." });
+	const row = document.createElement("div"), [usual, ready] = ["Reset", "Done"].map((textContent) => Object.assign(document.createElement("button"), { type: "button", textContent }));
+	usual.onclick = () => { asked = null; for (const id of Object.keys(keys)) delete keys[id]; Object.assign(keys, USUAL); localStorage.removeItem("hotkeys"); told.textContent = "Reset"; draw(); };
+	ready.className = "solid";
+	ready.onclick = () => box.close();
+	row.append(usual, ready);
+	box.append(rows, told, why, row);
+	box.onclose = () => { box.remove(); $("#keys").focus(); };
+	document.body.append(box);
+	draw();
+	box.showModal();
+	ready.focus();
+}
+if ($("#keys")) {
+	$("#keys").hidden = false;
+	$("#keys").onclick = hotkeys;
 }
 
 /* The settings lie over the page on all but wide screens */

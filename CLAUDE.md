@@ -130,6 +130,9 @@ The pictures and films in `docs/images/` show made-up agents. `banner.svg` draws
   a category takes it out of that set too, or the name would come back with the right. Ask `Agent::reach`, never `peers` alone.
 - **The setup guide is the yard's, not a person's** (`guide` in Valkey, 2026-12-30), because what it sets up is too. Its first two steps go on by a click only: whether a login is saved stands in OpenBao, which
   `/live` may not ask every 5 seconds. A yard where an agent already answered never shows it by itself.
+- **What somebody moves follows the mouse, and the others go past it** (`sortable` in `app.js`, the user, 2027-01-01). Not the browser's own dragging, which shows a picture and not where it lands. Never move the element itself in the page
+  while it is held: it would lose the pointer.
+- **Tab opens the next agent** (the user, 2027-01-01), but only from the message box or with no focus at all, and not after Esc. Without that way out, nobody reaches the rest of the page with a keyboard.
 - **The settings have only the names of the files an agent reads.** Their texts can be 500 kB, so the script gets them from the page of `reads` at the first one somebody opens or searches.
 - **What only agents read is folded on an agent's page** (`between_agents` in `ui.rs`), also for users. An open one is known by the messages in it: its first one changes when older ones leave the page.
 - **Every form also works without the script.** With it, sending, stopping and saving happen in place (`inPlace` and `save` in `app.js`):
