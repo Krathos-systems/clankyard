@@ -139,6 +139,9 @@ pub struct NewKey {
 	pub id: i64,
 	pub api_key: String,
 	pub api_key_id: String,
+	/// Only a new account comes with one.
+	#[serde(flatten)]
+	pub access: Option<NewToken>,
 }
 #[derive(Deserialize)]
 pub struct NewToken {
@@ -146,11 +149,13 @@ pub struct NewToken {
 	pub token_expires_at: String,
 }
 
+/// What an agent may do in Aegis until somebody chooses otherwise.
+pub const READS: &str = "collaborator";
 pub async fn create_agent(aegis: &Connection, name: &str, role: &str, teams: &[String]) -> Result<NewKey> {
 	if role.is_empty() {
 		refuse!("Choose a role.");
 	}
-	let body = json!({ "name": name, "scopes": scopes(role, teams)? });
+	let body = json!({ "name": name, "scopes": scopes(role, teams)?, "level": READS });
 	Ok(serde_json::from_value(call(aegis, Method::POST, "/agents", Some(body)).await?)?)
 }
 /// The old key works for one more hour, so a sync that is running does not fail.
@@ -168,6 +173,16 @@ pub async fn new_token(aegis: &Connection, id: i64, level: &str) -> Result<NewTo
 pub async fn end_token(aegis: &Connection, id: i64) -> Result<()> {
 	call(aegis, Method::POST, &format!("/agents/{id}/token"), Some(json!({ "level": "collaborator", "days": 1 }))).await.map(drop)
 }
+/// What the owner of this token may do there now: somebody can change that in Aegis itself. "none" without a level, `ENDED` when the token is refused.
+pub async fn level(server: &str, token: &str) -> Result<String> {
+	let response = crate::http().get(format!("{server}/api/admin/me")).bearer_auth(token).send().await?;
+	if response.status() == StatusCode::UNAUTHORIZED {
+		return Ok(ENDED.into());
+	}
+	let me: Value = response.error_for_status()?.json().await?;
+	Ok(me["level"].as_str().unwrap_or("none").into())
+}
+pub const ENDED: &str = "ended";
 pub async fn delete_agent(aegis: &Connection, id: i64) -> Result<()> {
 	call(aegis, Method::DELETE, &format!("/agents/{id}"), None).await.map(drop)
 }
@@ -193,7 +208,15 @@ mod tests {
 		let app = Router::new()
 			.route("/api/users", routing::get(users))
 			.route("/api/content/files", routing::get(move || async move { Json(files) }))
-			.route("/api/agents", routing::post(move |Json(body): Json<Value>| async move { *made.lock().unwrap() = body; (axum::http::StatusCode::CREATED, Json(json!({ "id": 9, "api_key": "k1", "api_key_id": "i1" }))) }))
+			.route("/api/agents", routing::post(move |Json(body): Json<Value>| async move { *made.lock().unwrap() = body; (axum::http::StatusCode::CREATED, Json(json!({ "id": 9, "api_key": "k1", "api_key_id": "i1", "token": "aegt_n", "token_expires_at": "2027-03-28T10:00:00Z" }))) }))
+			.route("/api/admin/me", routing::get(|headers: HeaderMap| async move {
+				match headers["authorization"].to_str().unwrap() {
+					"Bearer aegt_x" => (axum::http::StatusCode::OK, Json(json!({ "level": "reader" }))),
+					"Bearer aegt_none" => (axum::http::StatusCode::OK, Json(json!({ "level": null }))),
+					"Bearer aegt_broken" => (axum::http::StatusCode::BAD_GATEWAY, Json(json!({}))),
+					_ => (axum::http::StatusCode::UNAUTHORIZED, Json(json!({ "error": "not valid" }))),
+				}
+			}))
 			.route("/api/agents/9/key", routing::post(|Json(body): Json<Value>| async move { Json(json!({ "id": 9, "api_key": "k2", "api_key_id": body["grace_hours"].to_string() })) }))
 			.route("/api/agents/9/token", routing::post(move |Json(body): Json<Value>| async move { *token.lock().unwrap() = body; Json(json!({ "token": "aegt_x", "token_expires_at": "2027-03-28T10:00:00Z" })) }))
 			.route("/api/agents/9", routing::delete(|| async { axum::http::StatusCode::NO_CONTENT }))
@@ -242,7 +265,8 @@ mod tests {
 		assert!(sent.lock().unwrap().is_null());
 		let made = create_agent(&aegis, "a", "ops", &teams).await.unwrap();
 		assert_eq!((made.id, made.api_key.as_str(), made.api_key_id.as_str()), (9, "k1", "i1"));
-		assert_eq!(*sent.lock().unwrap(), json!({ "name": "a", "scopes": [{ "type": "team", "value": "core" }, { "type": "role", "value": "ops" }] }));
+		assert_eq!(*sent.lock().unwrap(), json!({ "name": "a", "scopes": [{ "type": "team", "value": "core" }, { "type": "role", "value": "ops" }], "level": "collaborator" }));
+		assert_eq!(made.access.unwrap().token, "aegt_n");
 		let key = new_key(&aegis, 9).await.unwrap();
 		assert_eq!((key.api_key.as_str(), key.api_key_id.as_str()), ("k2", "1"));
 
@@ -252,6 +276,15 @@ mod tests {
 		end_token(&aegis, 9).await.unwrap();
 		assert_eq!(*sent.lock().unwrap(), json!({ "level": "collaborator", "days": 1 }));
 		delete_agent(&aegis, 9).await.unwrap(); // an empty answer
+	}
+
+	#[tokio::test]
+	async fn a_level_is_what_aegis_says_now() {
+		let (aegis, _) = fake().await;
+		for (token, now) in [("aegt_x", "reader"), ("aegt_none", "none"), ("aegt_old", ENDED)] {
+			assert_eq!(level(&aegis.server, token).await.unwrap(), now);
+		}
+		assert!(level(&aegis.server, "aegt_broken").await.is_err(), "that says nothing about the level");
 	}
 
 	#[tokio::test]

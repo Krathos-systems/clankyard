@@ -3,7 +3,7 @@
 // The relay writes the prompts and decides everything; this only carries them out.
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -178,14 +178,39 @@ const list = (dir) => {
 		return []; // not there
 	}
 };
+/** Where `setAside` puts what an agent had before. */
+const EARLIER = ".earlier";
 /** The repositories under `work`, without the shared folder. */
 function clones(work, dir = work, depth = 3) {
 	return list(dir).flatMap((e) => {
 		const path = `${dir}/${e.name}`;
-		if (!e.isDirectory() || e.name === "node_modules" || e.name === ".git" || path === `${work}/project`) return [];
+		if (!e.isDirectory() || e.name === "node_modules" || e.name === ".git" || e.name === EARLIER || path === `${work}/project`) return [];
 		if (existsSync(`${path}/.git`)) return [path];
 		return depth ? clones(work, path, depth - 1) : [];
 	});
+}
+
+/**
+ * Makes the agent ready for other work. Clones with nothing of their own are removed. Everything else of before is set aside, where no harness
+ * looks: other clones, loose files, Claude's memory and conversations, and what Aegis and the page delivered. Logins and the shared folder stay.
+ */
+export async function setAside(home, work, at = Date.now()) {
+	for (const clone of clones(work)) if (!(await unsaved(clone))) rmSync(clone, { recursive: true, force: true });
+	const move = (root, names, to) => {
+		for (const name of names) {
+			if (!existsSync(`${root}/${name}`)) continue;
+			mkdirSync(dirname(`${to}/${name}`), { recursive: true });
+			renameSync(`${root}/${name}`, `${to}/${name}`);
+		}
+	};
+	// This deep, aegis-sync.sh does not find the clones in it.
+	move(work, list(work).map((e) => e.name).filter((n) => ![EARLIER, "project"].includes(n)), `${work}/${EARLIER}/${at}/all/files`);
+	const delivered = Object.values(harnesses).flatMap(({ reads, mcp }) => [...reads.home, mcp.home]).filter((f) => f !== ".claude.json");
+	move(home, [...new Set([".claude/projects", ...delivered])], `${home}/${EARLIER}/${at}`);
+	// Claude keeps other things in this one too.
+	const config = `${home}/.claude.json`;
+	if (existsSync(config)) writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, "utf8")), mcpServers: undefined }));
+	rmSync(`${home}/.config/aegis.json`, { force: true }); // the key of an account that is gone
 }
 
 /** What is in a file of settings, or {} when it is not there or not good. Node reads no TOML, and Python does. */
@@ -545,6 +570,23 @@ async function main() {
 		await call("POST", "/context", all).then(() => (told = now), () => {}); // an older relay does not know it
 	}
 
+	/** The relay gives this agent other work, and no turn before this is done. False when it failed. */
+	async function checkWipe({ wipeId }) {
+		if (!wipeId || wipeId === state.wipeId) return true;
+		try {
+			await setAside(process.env.HOME, "/work");
+			for (const old of ["session", "rules", "aegisKeyId", "syncedFor", "instructions", "instructionsKey", "gitId"]) delete state[old];
+			state.wipeId = wipeId;
+			save();
+			git = gitTried = aegis = told = "";
+			contextAt = 0;
+			return true;
+		} catch (e) {
+			git = `Could not set the old work aside: ${e.message}`;
+			return false;
+		}
+	}
+
 	/** Sets git up when the operator changed something, and again every 5 minutes while that fails. */
 	async function checkGit({ gitId, aegisKeyId }) {
 		if (gitId === undefined || gitId === (state.gitId ?? "")) return;
@@ -702,7 +744,7 @@ async function main() {
 		let work;
 		try {
 			// The relay answers when there is something else than what it said last, or after 10 seconds.
-			work = await call("POST", "/poll", { aegis, git, reloaded: state.reloaded ?? "", ...place, signedIn: signedIn(), given: !!process.env.CLAUDE_CODE_OAUTH_TOKEN, signsIn: installed.filter((h) => harnesses[h]?.loginFile), known });
+			work = await call("POST", "/poll", { aegis, git, reloaded: state.reloaded ?? "", ...place, signedIn: signedIn(), given: !!process.env.CLAUDE_CODE_OAUTH_TOKEN, signsIn: installed.filter((h) => harnesses[h]?.loginFile), wiped: state.wipeId ?? "", known });
 			reached = Date.now();
 			if (!connected) console.log("Connected to the relay");
 			connected = true;
@@ -716,6 +758,10 @@ async function main() {
 		runsOn(work?.harness);
 		if (work?.signIn) {
 			await changeSignIn(work);
+			continue;
+		}
+		if (work && !(await checkWipe(work))) {
+			await sleep(POLL_MS);
 			continue;
 		}
 		if (work?.off) {

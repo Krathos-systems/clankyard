@@ -681,6 +681,32 @@ async fn a_category_lets_its_agents_talk_only_while_they_are_in_it() {
 }
 
 #[tokio::test]
+async fn categories_stay_in_the_order_somebody_gave_them() {
+	let (yard, _alone) = setup().await;
+	for name in ["b", "C", "a"] {
+		yard.set_members(name, &[]).await.unwrap();
+	}
+	let order = async || yard.category_order().await.unwrap().join(" ");
+	assert_eq!(order().await, "a b C");
+	yard.move_category("C", "a").await.unwrap();
+	assert_eq!(order().await, "C a b");
+	yard.move_category("C", "").await.unwrap();
+	yard.move_category("b", "a").await.unwrap();
+	yard.move_category("b", "b").await.unwrap();
+	assert_eq!(order().await, "b a C");
+	// A new one comes last, a new name keeps its place, and a deleted one leaves it.
+	yard.set_members("A new one", &[]).await.unwrap();
+	yard.rename_category("a", "zoo").await.unwrap();
+	yard.rename_category("zoo", "zoo").await.unwrap();
+	assert_eq!(order().await, "b zoo C A new one");
+	yard.delete_category("b").await.unwrap();
+	yard.set_members("b", &[]).await.unwrap();
+	assert_eq!(order().await, "zoo C A new one b");
+	refusal(yard.move_category("gone", "C").await);
+	refusal(yard.move_category("C", "gone").await);
+}
+
+#[tokio::test]
 async fn a_line_goes_the_way_somebody_chose_and_leaves_the_others() {
 	let (yard, _alone) = setup().await;
 	yard.create("c", "keyC", "").await.unwrap();
@@ -700,10 +726,10 @@ async fn only_an_orchestrator_changes_others_and_never_itself() {
 	yard.create("c", "keyC", "").await.unwrap();
 	let call = async |tool: &str, args: Value| {
 		let request = json!({ "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": args } });
-		let result = crate::mcp::answer(&yard, &Default::default(), &[], "a", &request).await.unwrap().unwrap()["result"].clone();
+		let result = crate::mcp::answer(&yard, &Default::default(), &[], "a", &request, None).await.unwrap().unwrap()["result"].clone();
 		(result["isError"] == true, result["content"][0]["text"].as_str().unwrap().to_string())
 	};
-	let tools = async || crate::mcp::answer(&yard, &Default::default(), &[], "a", &json!({ "id": 1, "method": "tools/list" })).await.unwrap().unwrap().to_string();
+	let tools = async || crate::mcp::answer(&yard, &Default::default(), &[], "a", &json!({ "id": 1, "method": "tools/list" }), None).await.unwrap().unwrap().to_string();
 	for tool in ["read_agent", "edit_agent", "start_fresh", "stop_agent"] {
 		assert!(!tools().await.contains(tool) && call(tool, json!({ "name": "c", "about": "x" })).await.1.contains("Only an orchestrator"), "{tool}");
 	}
@@ -738,7 +764,7 @@ async fn an_orchestrator_gives_known_repositories_and_found_servers_and_starts_o
 	yard.promote("a", true).await.unwrap();
 	let call = async |tool: &str, args: Value| {
 		let request = json!({ "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": args } });
-		let result = crate::mcp::answer(&yard, &Default::default(), &[], "a", &request).await.unwrap().unwrap()["result"].clone();
+		let result = crate::mcp::answer(&yard, &Default::default(), &[], "a", &request, None).await.unwrap().unwrap()["result"].clone();
 		(result["isError"] == true, result["content"][0]["text"].as_str().unwrap().to_string())
 	};
 	let repo = |host: &str, path: &str| Repo { name: format!("{host}/{path}"), url: format!("ssh://git@{host}/{path}.git"), path: path.into() };
@@ -959,7 +985,7 @@ async fn the_tools_tell_what_to_expect_of_another_agent() {
 	yard.configure("b", talk(&[])).await.unwrap();
 	let call = async |tool: &str, args: Value| {
 		let request = json!({ "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": args } });
-		crate::mcp::answer(&yard, &Default::default(), &[], "a", &request).await.unwrap().unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string()
+		crate::mcp::answer(&yard, &Default::default(), &[], "a", &request, None).await.unwrap().unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string()
 	};
 	let list = call("list_agents", json!({})).await;
 	assert!(list.contains("Fixes websites") && list.contains(r#""can_answer":false"#) && !list.contains("Clients"), "{list}");
@@ -1227,4 +1253,69 @@ async fn a_claude_login_gets_its_code_from_the_page_and_only_claudes_address_is_
 	yard.ask_sign_in("a", "in").await.unwrap();
 	yard.set_harness("a", "codex", "").await.unwrap();
 	assert!(yard.get("a").await.unwrap().sign_in.is_empty(), "it was for Claude");
+}
+
+#[tokio::test]
+async fn a_template_does_not_let_copies_message_who_gets_an_old_name() {
+	let (yard, _alone) = setup().await;
+	let template = |peers: &[&str]| json!({ "agents": [{ "name": "lead", "peers": peers }, { "name": "worker" }] }).to_string();
+	let _: () = yard.db().hset("templates", "Team", template(&["worker", "b"])).await.unwrap();
+	yard.remove("b").await.unwrap();
+	for name in ["b", "worker"] {
+		yard.create(name, name, "").await.unwrap();
+	}
+	let kept: String = yard.db().hget("templates", "Team").await.unwrap();
+	// The worker is the template's own, whoever else is called that.
+	assert_eq!(serde_json::from_str::<Value>(&kept).unwrap()["agents"][0]["peers"], json!(["worker"]));
+}
+
+#[tokio::test]
+async fn one_command_installs_several_and_takes_nobody_over() {
+	let (yard, _alone) = setup().await;
+	let key = |c: &str| format!("{}=", c.repeat(42) + "A");
+	let names = |agents: Vec<Agent>| agents.into_iter().map(|a| a.name).collect::<Vec<_>>();
+	yard.create("c", "keyc", "").await.unwrap();
+	yard.create("d", "keyd", "").await.unwrap();
+	let code = yard.invite_all(&["a", "b", "c", "d"].map(String::from)).await.unwrap();
+	assert!(!yard.invited("a", &code).await.unwrap(), "not before somebody runs it");
+	// One is installed on its own meanwhile, and one is another agent with the same name.
+	yard.invite("c").await.unwrap();
+	let own = yard.invite_of("c").await.unwrap().unwrap();
+	assert!(yard.start("c", &own).await.unwrap());
+	yard.remove("d").await.unwrap();
+	yard.create("d", "another", "").await.unwrap();
+	assert!(yard.start_all("wrong").await.unwrap().is_empty());
+	assert_eq!(names(yard.start_all(&code).await.unwrap()), ["a", "b"]);
+	assert!(yard.start("a", &code).await.unwrap() && !yard.start("d", &code).await.unwrap());
+	yard.join("a", &code, &key("x")).await.unwrap();
+	assert!(yard.join("a", &code, &key("y")).await.is_err(), "once for each");
+	assert_eq!(names(yard.start_all(&code).await.unwrap()), ["b"], "again, for who is left");
+	assert!(refusal(yard.invite_all(&["a".into()]).await).contains("installed already"));
+	yard.invite("b").await.unwrap();
+	assert!(yard.start_all(&code).await.unwrap().is_empty(), "a new offer ends it");
+}
+
+#[tokio::test]
+async fn an_agent_gets_other_work_only_when_it_is_clean() {
+	let (yard, _alone) = setup().await;
+	let polls = async |wiped: &str| yard.poll("a", Poll { wiped: Some(wiped.into()), ..Poll::default() }).await.unwrap();
+	polls("").await;
+	assert!(!yard.get("a").await.unwrap().is_free(), "nobody made it available");
+	yard.set_spare("a", true).await.unwrap();
+	assert!(yard.get("a").await.unwrap().is_free());
+	yard.instruct("a", "Old").await.unwrap();
+	yard.describe("a", "Old team", Some("Old")).await.unwrap();
+	yard.send(None, "a", "waits").await.unwrap();
+	assert!(!yard.get("a").await.unwrap().is_free(), "a message waits");
+	yard.add_todo("b", "a", "later", &moment(now() + 60_000)).await.unwrap();
+	yard.wipe("a").await.unwrap();
+	let a = yard.get("a").await.unwrap();
+	assert!(a.about.is_empty() && a.group.is_empty() && a.peers.is_empty() && a.queued == 0 && a.spare && !a.is_free());
+	assert!(yard.instructions("a").await.unwrap().is_none() && yard.todos("a").await.unwrap().is_empty());
+	assert!(!yard.get("b").await.unwrap().peers.contains(&"a".into()), "the old ones no longer message it");
+	yard.send(None, "a", "new work").await.unwrap();
+	assert!(polls("").await["turn"].is_null(), "not before its container is clean");
+	assert!(polls(&a.wipe_id).await["turn"].is_string());
+	yard.promote("b", true).await.unwrap();
+	assert!(refusal(yard.set_spare("b", true).await).contains("orchestrator"));
 }

@@ -21,6 +21,8 @@ The pictures and films in `docs/images/` show made-up agents. `banner.svg` draws
   somebody runs a new install command. An older relay does not know these keys, so going back cuts off every agent.
 - **An install command must be started within 5 minutes** (the user, 2026-12-30), and the page then shows a new one. Getting the script starts it (`start` in `yard.rs`), and its code then has an hour,
   because the script needs it again at the end. Codes are made when an administrator looks at the page, so an unwatched offer has none.
+- **One command for several agents runs the install script of each** (`swarm.sh`, the user, 2027-01-01), so there is one way to install. Its code becomes the code of each (`start_all`), and only of agents that no machine has: it can take nobody over.
+  The Claude token of the first is passed on there, in the terminal, and never by the relay. It is a `setup-token`, which does not renew itself, so sharing it logs nobody out. A session's login does renew, so each has its own.
 - **OpenBao keeps one version of each secret** (`max_versions` in `init.sh`), or a replaced key would stay readable. Its audit log goes to Docker's log, which has a limit: OpenBao answers nothing when it cannot write it.
 - **Clients reach port 8000 on the relay and nothing else**: not each other, not Valkey, not the page.
 - **A user reaches only what `open_to_users` in `relay/src/main.rs` lists**, so a new route is closed to them until it is added there.
@@ -47,6 +49,8 @@ The pictures and films in `docs/images/` show made-up agents. `banner.svg` draws
 - **A managed `PreToolUse` hook allows `mcp__*`**, because Claude Code takes no such wildcard as an allow rule (2.1.358). Which servers there are is the rule.
 - **The relay makes accounts through Aegis's API, not with the tools of `aegis-mcp`** (2026-12-28). Those give a new key to the model, so it ends up in a conversation and in the steps.
 - **`aegisOwn` is the address of the Aegis that made the account, not a yes or no.** Ids start at 1 on every server, so after a new connection the relay could change or delete somebody else's.
+- **A new account in Aegis may read there** (the user, 2027-01-01), and the same call makes its token. Older accounts keep what they have.
+- **What an agent may do in Aegis is what Aegis says** (`accessLevel`, asked by `look` with the agent's own token), not what the relay gave: somebody can change it there. OpenBao's copy only counts until the first answer.
 - **Aegis has no call that only ends a token**, so `end_token` asks for a new one and drops it.
 - **Servers from Aegis and from a tracked `.mcp.json` start off** (tracked ones are used since 2026-12-31, decided by the user). A switch goes by name, so whoever can push to that repository can change what a server that is on runs here.
 - **No toolchain on the host or in the CI image.** The Dockerfile and `test.yml` each bring their own Rust.
@@ -86,6 +90,10 @@ The pictures and films in `docs/images/` show made-up agents. `banner.svg` draws
 - **An orchestrator gets tools, not an administrator's rights** (the user, 2026-12-30): `LEADS` in `mcp.rs`. Never add one that reaches a key, login, user or install command, or makes
   or deletes an agent: whoever may message an orchestrator can ask it for everything it can do, and an install command takes over an agent. It reaches everybody through `mates`.
   It may give repositories that Aegis or an agent already has, and switch MCP servers (the user, 2026-12-31), but not add an address: that could be anybody's.
+- **An orchestrator may put a template on free agents** (the user, 2027-01-01), which gives them the keys in it. So an administrator marks both: the template (`leads`) and each agent (`spare`). It names a template and never sees a key. One in a template that is an orchestrator
+  becomes an ordinary agent there: only a person makes those.
+- **An agent gets no turn until its container has set the old work aside** (`wipeId`, `setAside` in the runner), or one team's memory and keys would reach the next. It moves things and deletes only what is elsewhere too. What a harness or Aegis
+  newly reads from the home folder must be in `reads` or `mcp`, or it stays behind.
 - **A clone goes with its repository** (the user, 2026-12-31), unless something in it is nowhere else (`unsaved` in the runner). The relay names what to delete (`gone`), so the runner never concludes it from a repository that is
   missing in the list: removing a key empties that list too, and clones must survive it. Each entry has the moment of its change and counts once, so what an agent clones again itself stays.
 - **Jobs are gone from the page and the rules**, because Aegis says what an agent is for. The field `job` may still be in Valkey, unused.
@@ -123,10 +131,24 @@ The pictures and films in `docs/images/` show made-up agents. `banner.svg` draws
   a message does, also to the agent itself: one that keeps waking itself stops after `MAX_HOPS`, so todos are no schedule that repeats forever. Whom it may message is asked again at delivery.
 - **Other agents get an agent's description, never its category** (`list_agents`, 2026-12-28): without it they had only a name to guess from. A category may name a client.
 - **A category is a name on its agents** (`group`) and in the set `categories`, which keeps one without agents until somebody deletes it (2026-12-30). Kept by the relay, so every administrator sees the same. Users never get those names: they may be a client's.
+- **The order of the categories is the yard's too** (`categoryOrder`, the user, 2027-01-01). The boxes of the settings are each browser's own.
 - **That everyone in a category may message each other is kept by its name** (`talking`), not copied to the agents, so it begins and ends with being in it. Deleting
   a category takes it out of that set too, or the name would come back with the right. Ask `Agent::reach`, never `peers` alone.
+- **A copy and a template are the same thing** (`templates.rs`, the user, 2027-01-01): a setup of one agent or a category, built by the functions that the page uses. It never has a tunnel key, an account in Aegis or a login in a
+  container, because two agents with one of those would be the same agent or log each other out. What an agent gets new in `Agent` belongs in `Member` too, or a copy silently lacks it.
+- **A template keeps its own copy of the keys**, in OpenBao, so it still works when its agent is gone. Its names of other agents are cleaned in `forget_name`, as `peers` are.
+- **A whole relay is one sealed file** (`backup.rs`, the user, 2027-01-01), with the tunnel's own key, so agents follow to another server without an install. What is in Valkey goes as its own `DUMP`, all of it except what ends by itself. OpenBao lets the relay list nothing, and that stays so:
+  `places` names every path, and a new kind of secret that is missing there is lost in a move. It goes only into an empty relay.
+- **A setup in a file came from anywhere**, so `checked` looks at all of it as if somebody typed it. Its keys are only in a sealed one, and orchestrators may not use it until somebody here says so.
 - **The setup guide is the yard's, not a person's** (`guide` in Valkey, 2026-12-30), because what it sets up is too. Its first two steps go on by a click only: whether a login is saved stands in OpenBao, which
   `/live` may not ask every 5 seconds. A yard where an agent already answered never shows it by itself.
+- **What somebody moves follows the mouse, and the others go past it** (`sortable` in `app.js`, the user, 2027-01-01). Not the browser's own dragging, which shows a picture and not where it lands. Never move the element itself in the page
+  while it is held: it would lose the pointer.
+- **Another agent opens in the same page** (`open` in `app.js`, the user, 2027-01-01), because a new page for each was too slow for hotkeys. Its messages come from `?only=messages`, which never asks OpenBao or Aegis, and often before somebody asks for them (`warm`). Its settings
+  come after that, and the old ones cannot be pressed meanwhile. So whatever waits for an answer must look whether its form is still on the page: the parts of two agents have the same names.
+- **Tab opens the next agent** (the user, 2027-01-01), but only from the message box or with no focus at all, and not after Esc. Without that way out, nobody reaches the rest of the page with a keyboard.
+- **The settings have only the names of the files an agent reads.** Their texts can be 500 kB, so the script gets them from the page of `reads` at the first one somebody opens or searches.
+- **What only agents read is folded on an agent's page** (`between_agents` in `ui.rs`), also for users. An open one is known by the messages in it: its first one changes when older ones leave the page.
 - **Every form also works without the script.** With it, sending, stopping and saving happen in place (`inPlace` and `save` in `app.js`):
   a redirect means it worked, plain text is the reason why not.
 - **Amber only means that an agent is working** in the list, on cards and in messages, and no pixel figure has the colour of a state. Tags have the colours of Aegis: role purple, team blue,

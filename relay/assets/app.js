@@ -1,7 +1,8 @@
 const $ = (selector, from = document) => from.querySelector(selector);
 const all = (selector, from = document) => [...from.querySelectorAll(selector)];
-const path = document.body.dataset.path;
-const thread = $("#thread"), write = $(".write"), pane = $("aside#settings");
+// These change when another agent is opened in this page: see `open`.
+let path = document.body.dataset.path;
+let thread = $("#thread"), write = $(".write"), pane = $("aside#settings");
 const fine = matchMedia("(pointer:fine)");
 /** For a screen reader. */
 const say = (text) => { const p = $("#say"); if (p) p.textContent = text; };
@@ -34,7 +35,7 @@ function tell(from = document) {
 }
 /* Which agents answered since this browser last showed them. */
 
-const title = document.title;
+let title = document.title;
 const seen = JSON.parse(localStorage.getItem("seen") ?? "{}");
 // Nothing from before the first visit is new.
 seen[""] ??= Date.now();
@@ -48,25 +49,35 @@ function markUnread() {
 		a.classList.toggle("unread", is);
 		if (is && !$(".vh.reply", a)) a.append(Object.assign(document.createElement("span"), { className: "vh reply", textContent: " New reply" }));
 	}
+	folds();
 	localStorage.setItem("seen", JSON.stringify(seen));
 	document.title = unread ? `(${unread}) ${title}` : title;
 }
 
 /** Local times, and a line above the first message of each day. */
 function dress(region) {
+	if (region.id === "list") folds();
 	pick(region);
 	tell(region);
-	let last;
+	const line = (li, d) => li.before(Object.assign(document.createElement("li"), { className: "day", textContent: d }));
+	let last, talk, inner;
 	for (const li of all("li[data-id]", region)) {
-		const d = day(new Date(parseInt(li.dataset.id)));
-		if (d !== last) li.before(Object.assign(document.createElement("li"), { className: "day", textContent: d }));
-		last = d;
+		const d = day(new Date(parseInt(li.dataset.id))), own = li.closest(".talk");
+		// A folded conversation counts as one, with the day it began. Its later days are inside.
+		if (own && own === talk) {
+			if (d !== inner) line(li, d);
+			inner = d;
+			continue;
+		}
+		if (d !== last) line(own ? own.parentElement : li, d);
+		last = inner = d;
+		talk = own;
 	}
 }
 
 /* The parts that refresh themselves */
 
-const regions = ["list", "status", "thread", "site", "guide"].map((id) => document.getElementById(id)).filter(Boolean);
+let regions = ["list", "status", "thread", "site", "guide"].map((id) => document.getElementById(id)).filter(Boolean);
 /** What the server sent last. Not innerHTML: `dress` changes that. */
 const sent = new Map(regions.map((r) => [r, r.innerHTML]));
 const atEnd = () => thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
@@ -83,7 +94,7 @@ function freshen(next) {
 	for (const now of all("[data-live]", next))
 		for (const old of all(`[data-live="${CSS.escape(now.dataset.live)}"]`)) if (old.innerHTML !== now.innerHTML) { old.innerHTML = now.innerHTML; tell(old); }
 }
-const keyOf = (e) => (e.matches(".picks input") ? e.value : null) ?? e.getAttribute("href") ?? e.dataset.copy ?? (e.matches("summary") ? e.parentElement.dataset.step : e.form && e.form.getAttribute("action"));
+const keyOf = (e) => (e.matches(".picks input") ? e.value : null) ?? e.getAttribute("href") ?? e.dataset.copy ?? e.dataset.fold ?? (e.matches("summary") ? e.parentElement.dataset.step : e.form && e.form.getAttribute("action"));
 
 /** The harnesses that somebody chose for the install command. The thread is drawn again and again, so they are kept here. */
 let picked;
@@ -99,8 +110,8 @@ function pick(region) {
 	$("p b", picks).textContent = start.parentElement.textContent.trim();
 	picks.hidden = false;
 }
-thread?.addEventListener("change", (e) => {
-	if (!e.target.matches(".picks input")) return;
+document.addEventListener("change", (e) => {
+	if (!thread?.contains(e.target) || !e.target.matches(".picks input")) return;
 	const now = all(".picks input:checked", thread).map((b) => b.value);
 	if (now.length) picked = now;
 	else { picked = [e.target.value]; say("It needs at least one harness."); }
@@ -114,8 +125,8 @@ function fill(turn) {
 	if (link && steps) link.outerHTML = steps;
 }
 // Capture: this event does not bubble.
-thread?.addEventListener("toggle", async (e) => {
-	const turn = e.target, key = turn.dataset.step, link = turn.open && turn.matches(".turn") && $(":scope>a", turn);
+document.addEventListener("toggle", async (e) => {
+	const turn = e.target, key = turn.dataset.step, link = thread?.contains(turn) && turn.open && turn.matches(".turn") && $(":scope>a", turn);
 	if (!link) return;
 	if (!turns.has(key)) {
 		const r = await fetch(link.href, { signal: AbortSignal.timeout(8000) }).catch(() => null);
@@ -132,6 +143,8 @@ function swap(region, html) {
 	const focused = region.contains(document.activeElement) && document.activeElement !== region ? keyOf(document.activeElement) : null;
 	const ids = new Set(all("li[data-id]", region).map((li) => li.dataset.id));
 	const open = new Set(all("details[open]", region).map((d) => d.dataset.step));
+	// By what is in it: its first message changes when older ones leave the page.
+	const talks = new Set(all(".talk[open] li[data-id]", region).map((li) => li.dataset.id));
 	const [top, follow] = [region.scrollTop, region === thread && atEnd()];
 	const edge = region.getBoundingClientRect().top;
 	// Where each message in view or below it is. The first one that is still there afterwards keeps its place.
@@ -140,14 +153,14 @@ function swap(region, html) {
 	region.innerHTML = html;
 	sent.set(region, html);
 	for (const d of all(".turn", region)) if (open.has(d.dataset.step)) fill(d);
-	for (const d of all("[data-step]", region)) d.open = open.has(d.dataset.step);
+	for (const d of all("[data-step]", region)) d.open = open.has(d.dataset.step) || (d.matches(".talk") && all("li[data-id]", d).some((li) => talks.has(li.dataset.id)));
 	dress(region);
 	region.scrollTop = top;
 	if (region.id === "site") arrange();
 	if (region === thread) {
 		const added = all("li[data-id]", region).filter((li) => !ids.has(li.dataset.id));
 		for (const li of added) li.classList.add("new");
-		const others = added.filter((li) => !li.matches(".mine"));
+		const others = added.filter((li) => !li.matches(".mine") && !li.closest(".talk:not([open])"));
 		if (others.length) say(others.length === 1 ? `New message from ${others[0].dataset.from}` : `${others.length} new messages, the last from ${others.at(-1).dataset.from}`);
 		if (follow) newest();
 		else {
@@ -165,7 +178,7 @@ document.addEventListener("selectionchange", () => { selectedAt = Date.now(); })
 /** Somebody is copying something in there. Not forever: a selection is easily forgotten. */
 const inUse = (region) => {
 	if (region.id === "site") return held.size > 0;
-	if (region.id === "list" && dragged) return true;
+	if (region.id === "list" && (dragged || carried)) return true;
 	const s = getSelection();
 	return !s.isCollapsed && region.contains(s.anchorNode) && Date.now() - selectedAt < 6e4;
 };
@@ -184,8 +197,10 @@ function refresh() {
 const live = (at) => fetch("/live?at=" + encodeURIComponent(at), { signal: AbortSignal.timeout(8000) }).catch(() => null);
 const parse = (html) => new DOMParser().parseFromString(html, "text/html");
 async function update() {
-	const r = await live(path);
+	const at = path, r = await live(at);
 	const html = r?.ok ? await r.text().catch(() => null) : null;
+	// About an agent that is no longer the open one.
+	if (at !== path) return;
 	// Deleted, or no longer shared: the server says so on the page itself.
 	// Logged out in another tab: then it is the login page.
 	if ([401, 404].includes(r?.status)) return location.reload();
@@ -204,7 +219,10 @@ async function update() {
 	const next = parse(html);
 	for (const region of regions) {
 		const now = next.getElementById(region.id)?.innerHTML;
-		if (now !== undefined && now !== sent.get(region) && !inUse(region)) swap(region, now);
+		if (now === undefined || now === sent.get(region) || inUse(region)) continue;
+		// What somebody just moved is seen to move.
+		if (region === list && Date.now() < hurryUntil) glide(() => all("section :is(h2,p,li)", list), () => swap(region, now), (e) => $("[data-agent]", e)?.dataset.agent ?? e.dataset.name ?? `below ${e.previousElementSibling?.dataset.name}`);
+		else swap(region, now);
 	}
 	freshen(next);
 	const beside = opened()?.dataset.path, its = beside?.startsWith("/agents/") && (await live(beside));
@@ -215,6 +233,7 @@ async function update() {
 	markUnread();
 	if (canvas) draw();
 	point();
+	warm();
 }
 /** After an action, its result is a few seconds away at most. */
 function hurry() {
@@ -281,12 +300,12 @@ async function inPlace(form) {
 	const box = $("textarea", form), text = box?.value;
 	const why = await post(form, "manual").then(failed, () => UNSURE);
 	refuse(form, why);
-	if (why) return;
-	if (box && box.value === text) box.value = "";
-	keepDraft();
+	// Another agent may be open by now, or this one again with a new box.
+	if (why) return form.isConnected || alert(why);
+	for (const f of box ? [form, write] : []) if (f?.getAttribute("action") === form.getAttribute("action") && $("textarea", f).value === text) { $("textarea", f).value = ""; keepDraft(f); }
 	if (form.matches(".quick")) { say("Done"); tick($("button", form)); }
 	await hurry();
-	if (box) newest();
+	if (box && form.isConnected) newest();
 }
 
 /** The parts of the settings on this page, from a newer one. What was typed or opened in a part stays, unless it is the one in `own`. */
@@ -299,6 +318,7 @@ function renew(next, own) {
 		all("details", fresh).forEach((d, i) => { d.open ||= open[i] ?? false; });
 		old.replaceWith(fresh);
 		tell(fresh);
+		dressSettings();
 		if (at) all("a,button", fresh).find((e) => keyOf(e) === at)?.focus({ preventScroll: true });
 	}
 	const title = $("[data-title]", next)?.dataset.title, box = opened();
@@ -311,7 +331,7 @@ function renew(next, own) {
 async function newServers(next) {
 	const old = $("[data-servers]"), now = old && $(`[data-servers="${CSS.escape(old.dataset.servers)}"]`, next);
 	// What was clicked is still on its way: the next refresh looks again.
-	if (!now || now.textContent === old.textContent || $("form[data-sent]")) return;
+	if (!now || now.textContent === old.textContent || carried || $("form[data-sent]")) return;
 	const r = await fetch(opened()?.dataset.path ?? location.pathname + location.search).catch(() => null);
 	if (r?.ok && !r.redirected && old.isConnected && !$("form[data-sent]")) renew(parse(await r.text()));
 }
@@ -321,7 +341,9 @@ async function save(form) {
 	const r = await post(form, "follow").catch(() => null);
 	const why = r ? await failed(r) : UNSURE;
 	refuse(form, why);
-	if (why) return;
+	if (why) return form.isConnected || alert(why);
+	// The settings of another agent are here now, with parts of the same name.
+	if (!own.isConnected) return hurry();
 	const next = parse(await r.text()), box = opened();
 	// It is gone, or something else is open now: a new category, or the site after one was deleted.
 	if (!next.getElementById(id)) {
@@ -421,7 +443,7 @@ document.addEventListener("click", (e) => {
 
 document.addEventListener("submit", async (e) => {
 	const form = e.target, button = e.submitter ?? $("button", form);
-	if (form.method !== "post") return;
+	if (form.method !== "post" || form.matches(".download")) return; // the page stays as it is
 	e.preventDefault();
 	// A form that saves itself looks for newer clicks when it is done.
 	if (form.matches(".sent")) return;
@@ -431,7 +453,7 @@ document.addEventListener("submit", async (e) => {
 	const action = form.getAttribute("action").split("/").at(-1);
 	if (form.matches(".at-once")) await saveNow(form);
 	else if (form.matches(".quick") || ["send", "stop", "delete-todo"].includes(action)) await inPlace(form);
-	else if (form.closest(".part") && !["invite", "revoke"].includes(action)) await save(form);
+	else if (form.closest(".part") && !form.matches("[enctype]") && !["invite", "revoke"].includes(action)) await save(form);
 	else return HTMLFormElement.prototype.submit.call(form);
 	form.classList.remove("sent");
 	button.removeAttribute("aria-busy");
@@ -454,7 +476,7 @@ addEventListener("pageshow", () => {
 	for (const b of all("[aria-busy]")) b.removeAttribute("aria-busy");
 	check();
 });
-addEventListener("beforeunload", (e) => { if ($(".changed:not(.sent,.at-once)")) e.preventDefault(); });
+addEventListener("beforeunload", (e) => { if ($(".changed:not(.sent,.at-once,.download)")) e.preventDefault(); });
 
 /* Categories: an administrator drags an agent to another one in the list. A finger cannot: there it is a field in the settings. */
 
@@ -510,19 +532,605 @@ list?.addEventListener("drop", async (e) => {
 });
 document.addEventListener("dragend", () => { if (dragged) endDrag(); });
 
+/* What can be moved to another place among its like: categories in the list, and the boxes of the settings. */
+
+const calm = matchMedia("(prefers-reduced-motion:reduce)");
+const SLIDE = { duration: 180, easing: "ease-out" };
+/** Does `change`. What stands elsewhere afterwards slides there. `key` says which is which when they are new elements. */
+function glide(items, change, key = (e) => e) {
+	const seen = () => items().filter((e) => e.offsetHeight && e !== carried);
+	const was = new Map(seen().map((e) => [key(e), e.getBoundingClientRect().top]));
+	change();
+	if (!calm.matches) for (const e of seen()) {
+		for (const a of e.getAnimations()) a.cancel();
+		const by = was.get(key(e)) - e.getBoundingClientRect().top;
+		if (by) e.animate({ transform: [`translateY(${by}px)`, "none"] }, SLIDE);
+	}
+}
+
+/** What somebody holds now. */
+let carried = null;
+/**
+ * `item` has the place, `handle` is what somebody takes it by. It follows the mouse, and the others make room. Meanwhile they all show
+ * only their title, or a long one would be in the way. `done` keeps the new order, and says whether that worked. Not by finger: that scrolls.
+ */
+function sortable(root, item, handle, done) {
+	root.addEventListener("dragstart", (e) => { if (e.target.closest?.(handle)) e.preventDefault(); });
+	root.addEventListener("pointerdown", (e) => {
+		const from = e.button === 0 && e.pointerType !== "touch" && !carried && e.target.closest?.(handle)?.closest(item);
+		if (!from) return;
+		const parent = from.parentElement, home = from.nextElementSibling, grab = e.clientY - from.getBoundingClientRect().top;
+		const listen = new AbortController(), on = { signal: listen.signal, capture: true };
+		let y = e.clientY, by = 0;
+		const like = (e) => (e?.matches(item) ? e : null);
+		const middle = (e) => e.offsetTop + e.offsetHeight / 2;
+		const follow = () => {
+			by += y - grab - from.getBoundingClientRect().top;
+			from.style.translate = `0 ${by}px`;
+		};
+		const move = () => {
+			follow();
+			for (;;) {
+				const next = like(from.nextElementSibling), last = like(from.previousElementSibling), at = middle(from) + by;
+				// The other one goes past it: an element that moves itself loses the pointer.
+				if (next && at > middle(next)) glide(() => [next], () => from.before(next));
+				else if (last && at < middle(last)) glide(() => [last], () => from.after(last));
+				else break;
+				follow();
+			}
+			from.scrollIntoView({ block: "nearest" });
+			follow();
+		};
+		const end = async (back) => {
+			listen.abort();
+			if (!carried) return;
+			// The button that was let go is no click.
+			const no = (e) => { e.preventDefault(); e.stopPropagation(); };
+			addEventListener("click", no, { capture: true, once: true });
+			setTimeout(() => removeEventListener("click", no, true));
+			const top = from.getBoundingClientRect().top;
+			const putBack = () => glide(() => [...parent.children], () => parent.insertBefore(from, home));
+			if (back) putBack();
+			from.style.translate = "";
+			by = top - from.getBoundingClientRect().top;
+			if (!calm.matches) await from.animate({ translate: [`0 ${by}px`, "0 0"] }, SLIDE).finished;
+			from.classList.remove("carried");
+			glide(() => [...parent.children], () => parent.classList.remove("carrying"));
+			from.scrollIntoView({ block: "nearest" });
+			if (!calm.matches) from.animate({ boxShadow: ["0 0 0 2px var(--focus)", "0 0 0 2px transparent"] }, 700);
+			try {
+				if (!back && from.nextElementSibling !== home && !(await done(from))) putBack();
+			} finally {
+				carried = null;
+			}
+		};
+		addEventListener("pointermove", (now) => {
+			y = now.clientY;
+			if (!carried) {
+				if (Math.hypot(now.clientX - e.clientX, y - e.clientY) < 5) return;
+				carried = from;
+				from.setPointerCapture(e.pointerId);
+				from.classList.add("carried");
+				glide(() => [...parent.children], () => parent.classList.add("carrying"));
+			}
+			move();
+		}, on);
+		addEventListener("pointerup", () => end(false), on);
+		addEventListener("pointercancel", () => end(true), on);
+		addEventListener("keydown", (e) => {
+			if (e.key !== "Escape" || !carried) return;
+			e.preventDefault();
+			e.stopPropagation();
+			end(true);
+		}, on);
+	});
+}
+// The order is the same for every administrator, so the relay keeps it.
+if (list && $(".drops", list)) sortable(list, "section[data-group]:not([data-group=''])", ".category", async (from) => {
+	const category = from.dataset.group, before = from.nextElementSibling?.dataset.group ?? "";
+	const why = await fetch("/category/move", { method: "POST", body: new URLSearchParams({ category, before }), redirect: "manual", signal: AbortSignal.timeout(3e4) }).then(failed, () => UNSURE);
+	if (why) alert(why);
+	else say(`${category} moved`);
+	setTimeout(hurry);
+	return !why;
+});
+
+/* Every group in the list can be folded, in this browser. */
+
+const folded = new Set(JSON.parse(localStorage.getItem("folded") ?? "[]"));
+/** The groups of the list from top to bottom, each with its heading, its name and the links to its agents. */
+const groups = () => all("#list section h2").map((h2) => {
+	const { group } = h2.closest("section").dataset;
+	h2.dataset.name ??= group || h2.textContent.trim();
+	let ul = h2.nextElementSibling;
+	while (ul?.matches("p")) ul = ul.nextElementSibling;
+	return { h2, name: h2.dataset.name, key: (group ? "of " : "") + h2.dataset.name, agents: ul?.matches("ul") ? all("a[data-agent]", ul) : [] };
+});
+function fold(key, shut) {
+	folded[shut ? "add" : "delete"](key);
+	localStorage.setItem("folded", JSON.stringify([...folded]));
+}
+/** Gives each group its button. A folded one says how many are in it, and whether one of them works, has something new or needs somebody. */
+function folds() {
+	for (const { h2, name, key, agents } of groups()) {
+		let button = $(".caret", h2), note = $(".tally", h2);
+		if (!button) {
+			button = Object.assign(document.createElement("button"), { type: "button", className: "caret", ariaLabel: name });
+			button.dataset.fold = key;
+			note = Object.assign(document.createElement("small"), { className: "tally" });
+			h2.prepend(button);
+			h2.append(note);
+		}
+		const shut = folded.has(key), has = (what) => agents.some((a) => $(what, a) || a.matches(what));
+		h2.classList.toggle("folded", shut);
+		button.ariaExpanded = String(!shut);
+		const signs = [["busy", "working", ".av .busy"], ["unseen", "new reply", ".unread"], ["stuck", "needs attention", ".mark:not(.mild)"]].filter(([, , what]) => has(what));
+		const html = shut ? `${agents.length}${signs.map(([sign, text]) => `<i class="${sign}" title="${text}"></i><span class="vh">, ${text}</span>`).join("")}` : "";
+		if (note.innerHTML !== html) note.innerHTML = html;
+	}
+}
+list?.addEventListener("click", (e) => {
+	const key = e.target.closest(".caret")?.dataset.fold;
+	if (!key) return;
+	fold(key, !folded.has(key));
+	glide(() => all("section :is(h2,p,li)", list), folds);
+});
+
+/** How this browser likes the boxes of an agent's settings: in which order, and which are shut. A session has no harness, so that is in here anyway. */
+const liked = { order: ["people", "harness", "instructions", "git", "mcp", "aegis", "machine", "reset"].map((id) => `set-${id}`), shut: [], ...JSON.parse(localStorage.getItem("boxes") ?? "{}") };
+const keepBoxes = () => localStorage.setItem("boxes", JSON.stringify(liked));
+const BOX = "aside#settings>.part.box";
+function shutBox(part, shut) {
+	part.classList.toggle("shut", shut);
+	$("h3>button", part).ariaExpanded = String(!shut);
+}
+/** Every box gets its button, its place and whether it is shut. Again after each new one. */
+function boxes() {
+	const parts = all(BOX);
+	for (const part of parts) {
+		const h3 = $("h3", part);
+		if ($("button", h3)) continue;
+		const button = Object.assign(document.createElement("button"), { type: "button", title: "Drag to move, or Alt with the up and down arrows" });
+		button.append(...h3.childNodes);
+		h3.append(button);
+		shutBox(part, liked.shut.includes(part.id));
+	}
+	const at = (part) => { const i = liked.order.indexOf(part.id); return i < 0 ? 1e3 : i; };
+	const sorted = [...parts].sort((a, b) => at(a) - at(b));
+	// Not for nothing: what moves loses the focus.
+	if (sorted.some((part, i) => part !== parts[i])) parts[0].parentElement.append(...sorted);
+}
+/** Keeps the order that the boxes have now. */
+function keepOrder(moved) {
+	const ids = all(BOX).map((part) => part.id), next = ids.values();
+	// What is not on this page keeps its place.
+	liked.order = [...new Set([...liked.order, ...ids])].map((id) => (ids.includes(id) ? next.next().value : id));
+	keepBoxes();
+	say(`${$("h3", moved).textContent} is now number ${ids.indexOf(moved.id) + 1}`);
+	return true;
+}
+sortable(document, BOX, `${BOX}>h3`, keepOrder);
+document.addEventListener("click", (e) => {
+	const part = e.target.closest(`${BOX}>h3>button`)?.closest(BOX);
+	if (!part) return;
+	const shut = !part.matches(".shut");
+	shutBox(part, shut);
+	liked.shut = liked.shut.filter((id) => id !== part.id).concat(shut ? part.id : []);
+	keepBoxes();
+});
+document.addEventListener("keydown", (e) => {
+	const part = e.altKey && ["ArrowUp", "ArrowDown"].includes(e.key) && e.target.closest(`${BOX}>h3>button`)?.closest(BOX);
+	if (!part) return;
+	e.preventDefault();
+	const later = e.key === "ArrowDown", to = all(BOX)[all(BOX).indexOf(part) + (later ? 1 : -1)];
+	if (!to) return;
+	glide(() => all(BOX), () => (later ? to.after(part) : to.before(part)));
+	keepOrder(part);
+	$("h3>button", part).focus();
+});
+
+/* The files that an agent reads. The settings have their names; the texts come from the page that has everything, once. */
+
+const views = JSON.parse(localStorage.getItem("views") ?? "{}");
+function viewAs(change) {
+	Object.assign(views, change);
+	localStorage.setItem("views", JSON.stringify(views));
+	document.body.classList.toggle("raw", !!views.raw);
+	document.body.classList.toggle("nowrap", !!views.nowrap);
+	for (const b of all("[data-view]")) b.ariaPressed = String(b.dataset.view === "wrap" ? !views.nowrap : (b.dataset.view === "raw") === !!views.raw);
+}
+/** Puts the buttons above the text of a file. */
+function viewer(file) {
+	const bar = Object.assign(document.createElement("div"), { className: "views" });
+	const button = (view, label) => Object.assign(bar.appendChild(document.createElement("button")), { type: "button", textContent: label }).dataset.view = view;
+	if ($(":scope>.text", file)) { button("preview", "Preview"); button("raw", "Markdown"); }
+	button("wrap", "Wrap");
+	file.prepend(bar);
+}
+document.addEventListener("click", (e) => {
+	const view = e.target.closest("[data-view]")?.dataset.view;
+	if (!view) return;
+	viewAs(view === "wrap" ? { nowrap: !views.nowrap } : { raw: view === "raw" });
+	mark();
+});
+const texts = new Map();
+/** Every file of this agent by its path, or undefined when the relay does not answer. */
+function textsOf(files) {
+	const { files: href, at } = files.dataset, key = `${href} ${at}`;
+	if (!texts.has(key)) {
+		texts.clear();
+		texts.set(key, fetch(href, { signal: AbortSignal.timeout(3e4) }).then(async (r) => {
+			if (!r.ok || r.redirected) throw 0;
+			return new Map(all(".file", parse(await r.text())).map((f) => [f.dataset.file, f]));
+		}).catch(() => { texts.delete(key); }));
+	}
+	return texts.get(key);
+}
+/** The file somebody chose in the tree. */
+let shown;
+async function show(files, path) {
+	shown = path;
+	const leaf = all(".tree a", files).find((a) => a.dataset.file === path), box = $(".shown", files);
+	if (!leaf) return;
+	for (const a of all(".tree a", files)) a.ariaCurrent = a === leaf ? "true" : null;
+	leaf.ariaBusy = "true";
+	const file = (await textsOf(files))?.get(path)?.cloneNode(true);
+	leaf.ariaBusy = null;
+	if (shown !== path || !leaf.isConnected) return;
+	const [name, about, where] = ["h4", "p", "code"].map((tag) => document.createElement(tag));
+	[name.textContent, about.textContent, where.textContent] = [leaf.textContent, leaf.title, path];
+	box.replaceChildren(name, ...(leaf.title ? [about] : []), where, file ?? Object.assign(document.createElement("p"), { className: "error", textContent: "Could not read it. Try again." }));
+	box.hidden = false;
+	if (file) viewer(file);
+	viewAs();
+	mark();
+}
+document.addEventListener("click", (e) => {
+	const leaf = e.target.closest(".tree a");
+	if (!leaf || e.ctrlKey || e.metaKey || e.shiftKey) return;
+	e.preventDefault();
+	show(leaf.closest(".files"), leaf.dataset.file).then(() => $(".shown", leaf.closest(".files"))?.scrollIntoView({ block: "nearest" }));
+});
+// The arrows do what they do in every tree.
+document.addEventListener("keydown", (e) => {
+	const row = e.target.closest?.(".tree :is(summary,a)"), step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+	if (!row || e.altKey || e.ctrlKey || !(step || ["ArrowLeft", "ArrowRight"].includes(e.key))) return;
+	e.preventDefault();
+	const rows = all("summary,a", row.closest(".tree")).filter((r) => r.offsetHeight), folder = row.matches("summary") && row.parentElement;
+	if (step) return rows[rows.indexOf(row) + step]?.focus();
+	if (e.key === "ArrowRight") return folder && !folder.open ? void (folder.open = true) : folder && rows[rows.indexOf(row) + 1]?.focus();
+	if (folder?.open) folder.open = false;
+	else $("summary", (folder || row).parentElement.closest("details"))?.focus();
+});
+/** The line beside the settings makes them wider or narrower, by mouse, finger or arrow key. Twice on it is back to normal. Each browser has its own. */
+const sash = list && document.body.appendChild(Object.assign(document.createElement("div"), { id: "sash", tabIndex: 0, title: "Drag to resize. Double-click to reset" }));
+function widen(to, keep = true) {
+	const root = document.documentElement.style;
+	to ? root.setProperty("--wide", `${to}px`) : root.removeProperty("--wide");
+	const now = $("aside#settings")?.offsetWidth;
+	if (now) sash.ariaValueNow = String(now);
+	// What it really became: beyond the limits the mouse would have to come all the way back.
+	if (keep) to ? localStorage.setItem("wide", now || to) : localStorage.removeItem("wide");
+}
+if (sash) {
+	for (const [name, value] of Object.entries({ role: "separator", "aria-orientation": "vertical", "aria-label": "Width of the settings", "aria-valuemin": 280 })) sash.setAttribute(name, value);
+	widen(+localStorage.getItem("wide"), false);
+	const hold = (on) => { sash.classList.toggle("held", on); document.body.classList.toggle("sizing", on); };
+	sash.addEventListener("pointerdown", (e) => {
+		if (e.button !== 0) return;
+		e.preventDefault(); // no text is selected
+		const listen = new AbortController(), on = { signal: listen.signal }, x = e.clientX, was = $("aside#settings").offsetWidth;
+		sash.setPointerCapture(e.pointerId);
+		hold(true);
+		sash.addEventListener("pointermove", (now) => widen(Math.max(1, was + x - now.clientX), false), on);
+		for (const type of ["pointerup", "pointercancel"]) sash.addEventListener(type, (end) => {
+			listen.abort();
+			hold(false);
+			if (end.clientX !== x) widen($("aside#settings").offsetWidth);
+		}, on);
+	});
+	sash.addEventListener("dblclick", () => widen(0));
+	sash.addEventListener("keydown", (e) => {
+		const by = { ArrowLeft: 20, ArrowRight: -20 }[e.key];
+		if (!by) return;
+		e.preventDefault();
+		widen($("aside#settings").offsetWidth + by);
+	});
+}
+const wanted = (text) => new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+/** Marks what somebody searches in the files that are open, without a change to them. */
+function mark() {
+	const ranges = [];
+	for (const files of all(".files")) {
+		const text = $("input[type=search]", files).value.trim();
+		if (text) for (const box of all(".shown .file>:is(.text,pre)", files)) {
+			if (!box.offsetHeight) continue;
+			const walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT), first = ranges.length;
+			for (let node; (node = walk.nextNode());) for (const hit of node.data.matchAll(wanted(text))) {
+				const range = new Range();
+				range.setStart(node, hit.index);
+				range.setEnd(node, hit.index + hit[0].length);
+				ranges.push(range);
+			}
+			if (ranges[first]) box.scrollTop += ranges[first].getBoundingClientRect().top - box.getBoundingClientRect().top - box.clientHeight / 3;
+		}
+	}
+	// Older browsers only filter.
+	if (window.Highlight) CSS.highlights.set("found", new Highlight(...ranges));
+}
+document.addEventListener("input", async (e) => {
+	const files = e.target.matches("[type=search]") && e.target.closest(".files");
+	if (!files) return;
+	const text = e.target.value.trim(), found = text && (await textsOf(files)), leaves = all(".tree a", files);
+	// Typed on meanwhile: the last one counts.
+	if (text !== e.target.value.trim()) return;
+	for (const leaf of leaves) {
+		const file = found && found.get(leaf.dataset.file), inside = file ? $(":scope>pre", file).textContent : "";
+		leaf.hidden = !!text && !wanted(text).test(`${leaf.dataset.file}\n${leaf.textContent}\n${leaf.title}\n${inside}`);
+	}
+	for (const folder of all(".tree details", files)) {
+		folder.hidden = all("a", folder).every((a) => a.hidden);
+		if (text && !folder.hidden) folder.open = true;
+	}
+	$(".none", files).hidden = leaves.some((a) => !a.hidden);
+	mark();
+});
+/** What needs the script, in settings that are new on the page. */
+function dressSettings() {
+	boxes();
+	for (const input of all(".files>input")) input.hidden = false;
+	for (const files of all(".files")) if (shown && $(".shown", files).hidden) show(files, shown);
+}
+for (const file of all(".reads .file")) viewer(file);
+viewAs();
+dressSettings();
+
 /* The message box */
 
-const draft = "draft:" + path;
-const keepDraft = () => { if (write) $("textarea", write).value ? sessionStorage.setItem(draft, $("textarea", write).value) : sessionStorage.removeItem(draft); };
-if (write) {
-	const box = $("textarea", write);
-	box.value ||= sessionStorage.getItem(draft) ?? "";
-	box.addEventListener("input", keepDraft);
+const draftOf = (form) => `draft:${form.getAttribute("action").replace(/\/send$/, "")}`;
+const keepDraft = (form = write) => { if (form) $("textarea", form).value ? sessionStorage.setItem(draftOf(form), $("textarea", form).value) : sessionStorage.removeItem(draftOf(form)); };
+function dressWrite() {
+	if (!write) return;
+	const box = $("textarea", write), form = write;
+	box.value ||= sessionStorage.getItem(draftOf(form)) ?? "";
+	box.addEventListener("input", () => keepDraft(form));
 	box.addEventListener("keydown", (e) => {
 		if (e.key !== "Enter" || e.shiftKey || e.isComposing || !fine.matches) return;
 		e.preventDefault();
-		write.requestSubmit();
+		form.requestSubmit();
 	});
+}
+dressWrite();
+
+/* Another agent in the same page. A new page for each would start everything again, and its settings take the server a while. */
+
+/** What is in the middle of the page for each agent, as the server sent it. So it is here at once, and the next refresh makes it new. */
+const ready = new Map();
+/** When this agent last said something, as the list has it: what was kept before that is old. */
+const saidBy = (to) => $(`#list a[data-agent][href="${CSS.escape(to)}"]`)?.dataset.said;
+if (write && path) ready.set(path, { main: $("main").outerHTML });
+async function fetchMain(to) {
+	const said = saidBy(to), r = await fetch(`${to}?only=messages`, { signal: AbortSignal.timeout(8000) }).catch(() => null);
+	const main = r?.ok && !r.redirected && (await r.text().catch(() => ""));
+	if (main) ready.set(to, { main, said });
+	return !!main;
+}
+let warming = false;
+/** Gets the agents that a hotkey can open from here, one after the other. */
+async function warm() {
+	if (warming || document.hidden || !canSwitch()) return;
+	warming = true;
+	const every = groups(), here = every.find((g) => g.agents.some((a) => a.ariaCurrent)), at = here?.agents.findIndex((a) => a.ariaCurrent), n = here?.agents.length;
+	const near = [...(here ? [here.agents[(at + 1) % n], here.agents.at(at - 1)] : []), ...every.map((g) => g.agents[0]), ...all("#list a.unread")];
+	for (const to of new Set(near.filter(Boolean).map((a) => a.getAttribute("href")))) if (to !== path && (!ready.has(to) || ready.get(to).said !== saidBy(to)) && !(await fetchMain(to))) break;
+	warming = false;
+}
+const small = matchMedia("(max-width:700px),(max-height:500px)");
+/** Not on the site, which has much of its own, and not on a phone, where the list is a page. Not with the settings over the page: a new page closes them. What is typed but not saved gets the browser's question. */
+const canSwitch = () => list && path && !$("#canvas") && !small.matches && !wasOpen && !$(".part .changed:not(.sent,.at-once)");
+/** The one in the middle of the page. `path` is ahead of it while that one is on its way. */
+let showing = path, switched = 0, settingsIn;
+/** Opens the agent at this address. `how` is what happens to the history: "push", "replace", or nothing when the browser did it. */
+async function open(to, how) {
+	flush();
+	// What the server sent last for the one that is left.
+	const left = ready.get(showing);
+	if (left && thread) Object.assign(left, { said: saidBy(showing), thread: sent.get(thread), status: sent.get($("#status")) });
+	path = document.body.dataset.path = to;
+	if (how) history[`${how}State`](null, "", to);
+	for (const a of all("body>nav [aria-current]")) a.ariaCurrent = null;
+	const link = $(`#list a[data-agent][href="${CSS.escape(to)}"]`);
+	if (link) link.ariaCurrent = "page";
+	link?.scrollIntoView({ block: "nearest" });
+	const old = $("aside#settings");
+	if (old) old.inert = true;
+	clearTimeout(settingsIn);
+	if (!ready.has(to)) {
+		// Nothing typed meanwhile may reach the one that is left.
+		$("main").inert = true;
+		if (!(await fetchMain(to))) return path === to && location.assign(to);
+		if (path !== to) return;
+	}
+	const { main, thread: last, status } = ready.get(to);
+	$("main").replaceWith($("main", parse(main)));
+	[showing, thread, write] = [to, $("#thread"), $(".write")];
+	if (last !== undefined) thread.innerHTML = last;
+	if (status !== undefined) $("#status").innerHTML = status;
+	document.body.className = $("#list .drops") ? "agent" : "";
+	title = `${to.split("/").at(-1)}, ClankYard`;
+	[picked, shown, released, openedHere] = [undefined, undefined, false, false];
+	turns.clear();
+	regions = ["list", "status", "thread", "guide"].map((id) => document.getElementById(id)).filter(Boolean);
+	for (const r of [thread, $("#status")]) { sent.set(r, r.innerHTML); dress(r); }
+	$("#lost").hidden = true;
+	dressWrite();
+	dressMain();
+	overlay();
+	markUnread();
+	newest();
+	if (fine.matches && write) $("textarea", write).focus({ preventScroll: true });
+	running ? running.then(refresh) : refresh();
+	// Not for those that somebody only passes.
+	if (document.body.className) settingsIn = setTimeout(openSettings, 150, to);
+	else warm();
+}
+async function openSettings(to) {
+	const r = await fetch(to, { signal: AbortSignal.timeout(3e4) }).catch(() => null);
+	const next = r?.ok && !r.redirected && $("aside#settings", parse(await r.text().catch(() => "")));
+	if (path !== to) return;
+	const old = $("aside#settings"), top = old?.scrollTop ?? 0;
+	if (!next) {
+		if (old) old.replaceChildren(Object.assign(document.createElement("p"), { className: "error", textContent: "The settings did not load. Reload the page." }));
+		return;
+	}
+	// The same element stays: over the page it is open because the address points at it, and a new one would not be.
+	if (old) {
+		old.replaceChildren(...next.childNodes);
+		for (const { name, value } of next.attributes) old.setAttribute(name, value);
+		old.inert = false;
+	} else $("main").after(next);
+	pane = old ?? next;
+	tell(pane);
+	dressSettings();
+	check();
+	pane.scrollTop = top;
+	overlay();
+	point();
+	warm();
+}
+list?.addEventListener("click", (e) => {
+	const a = e.target.closest("a[data-agent]");
+	if (!a || e.defaultPrevented || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || !canSwitch()) return;
+	e.preventDefault();
+	if (a.getAttribute("href") !== path || location.search) open(a.getAttribute("href"), "push");
+});
+addEventListener("popstate", () => {
+	const to = location.pathname;
+	if (to === path && !location.search) return; // only the settings that lie over the page
+	if ($(`#list a[data-agent][href="${CSS.escape(to)}"]`) && !location.search && canSwitch()) open(to);
+	else location.reload();
+});
+
+/* Hotkeys: to a group of the list, and through its agents. Each browser has its own. */
+
+const USUAL = { next: "Tab", back: "Shift+Tab", news: "Space", ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [`group${n}`, `Ctrl+${n}`])) };
+const keys = { ...USUAL, ...JSON.parse(localStorage.getItem("hotkeys") ?? "{}") };
+/** What is pressed, such as "Ctrl+1", or "" while it is only Ctrl. Digits by their place: some keyboards need Shift for them. */
+function combo(e) {
+	if (["Control", "Shift", "Alt", "AltGraph", "Meta"].includes(e.key)) return "";
+	const key = /^(Digit|Numpad)\d$/.test(e.code) ? e.code.at(-1) : e.key === " " ? "Space" : e.key.length === 1 ? e.key.toUpperCase() : e.key;
+	return [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Cmd", key].filter(Boolean).join("+");
+}
+/** The next agent down the list with a new reply, and when nobody has one, the next that needs somebody. */
+function news() {
+	const every = groups().flatMap((g) => g.agents.map((a) => [g, a])), at = every.findIndex(([, a]) => a.ariaCurrent);
+	const others = [...every.slice(at + 1), ...every.slice(0, Math.max(at, 0))];
+	return others.find(([, a]) => a.matches(".unread")) ?? others.find(([, a]) => $(".mark:not(.mild)", a));
+}
+/** Without Ctrl, Alt or Cmd, such as Tab. Those keep their own work wherever something else has the focus. */
+const plain = (pressed) => !/^(Ctrl|Alt|Cmd)\+/.test(pressed);
+let released = false;
+function visit({ key, agents }, a) {
+	if (a.ariaCurrent === "page") return void (write && $("textarea", write).focus({ preventScroll: true }));
+	if (folded.has(key)) { fold(key, false); folds(); }
+	const to = a.getAttribute("href"), soon = Date.now() - switched < 1500;
+	if (canSwitch()) {
+		switched = Date.now();
+		// The back button skips those that somebody only passed.
+		open(to, soon ? "replace" : "push");
+		return;
+	}
+	for (const old of all("#list [aria-current]")) old.ariaCurrent = null;
+	a.ariaCurrent = "page";
+	sessionStorage.setItem("arrived", "1");
+	location.assign(to);
+}
+document.addEventListener("keydown", (e) => {
+	if (e.defaultPrevented || e.isComposing || carried || !list || $("dialog[open],#menu")) return;
+	// A way out for who needs Tab to reach the rest of the page.
+	if (e.key === "Escape") released = true;
+	const pressed = combo(e), does = pressed && Object.keys(keys).find((id) => keys[id] === pressed);
+	if (!does || (plain(pressed) && (released || ![document.body, thread, write && $("textarea", write)].includes(document.activeElement)))) return;
+	// Space and the like are for typing once there is text, and for scrolling in the messages.
+	if (plain(pressed) && !/Tab$/.test(pressed) && (document.activeElement === thread || (write && $("textarea", write).value))) return;
+	// Held down: once is enough, but it is still no Tab.
+	if (e.repeat) return e.preventDefault();
+	if (does === "news") {
+		const next = news();
+		if (next) { e.preventDefault(); visit(...next); }
+		return;
+	}
+	const every = groups();
+	if (does.startsWith("group")) {
+		const group = every[does.slice(5) - 1];
+		if (!group) return;
+		e.preventDefault();
+		if (group.agents[0]) visit(group, group.agents[0]);
+		else say(`${group.name} has no agents`);
+		return;
+	}
+	const here = $("#list a[data-agent][aria-current]")?.dataset.agent, group = every.find((g) => g.agents.some((a) => a.dataset.agent === here));
+	if (!group) return;
+	e.preventDefault();
+	const at = group.agents.findIndex((a) => a.dataset.agent === here);
+	visit(group, group.agents.at((at + (does === "next" ? 1 : -1)) % group.agents.length));
+});
+if (sessionStorage.getItem("arrived")) {
+	sessionStorage.removeItem("arrived");
+	if (write) $("textarea", write).focus({ preventScroll: true });
+}
+// The back button brings the page as it was left, with the next agent chosen.
+addEventListener("pageshow", (e) => { if (e.persisted && list) { sent.delete(list); refresh(); } });
+
+function hotkeys() {
+	const box = Object.assign(document.createElement("dialog"), { className: "keys" }), rows = document.createElement("ul"), told = document.createElement("p");
+	box.innerHTML = `<h2 id="keys-title">Hotkeys</h2><p>Press one to change it, then the new keys. Backspace switches it off.</p>`;
+	box.setAttribute("aria-labelledby", "keys-title");
+	told.setAttribute("role", "status");
+	let asked = null;
+	const names = () => [["next", "Next agent in the category"], ["back", "Previous agent in the category"], ["news", "Next agent with a new reply, or that needs attention"], ...groups().map((g, i) => [`group${i + 1}`, g.name])];
+	const draw = () => rows.replaceChildren(...names().map(([id, name]) => {
+		const li = document.createElement("li"), button = Object.assign(document.createElement("button"), { type: "button", textContent: asked === id ? "Press keys…" : keys[id] || "None", ariaLabel: `${name}: ${keys[id] || "none"}` });
+		button.classList.toggle("asked", asked === id);
+		button.onclick = () => { asked = id; told.textContent = ""; draw(); $(".asked", rows).focus(); };
+		li.append(name, button);
+		return li;
+	}));
+	const set = (id, to) => {
+		asked = null;
+		keys[id] = to;
+		localStorage.setItem("hotkeys", JSON.stringify(Object.fromEntries(Object.entries(keys).filter(([id, k]) => k !== USUAL[id]))));
+		draw();
+		all("button", rows)[names().findIndex(([each]) => each === id)]?.focus();
+	};
+	box.addEventListener("keydown", (e) => {
+		if (!asked) return;
+		e.preventDefault();
+		const pressed = combo(e), name = pressed && names().find(([id]) => id !== asked && keys[id] === pressed)?.[1];
+		if (!pressed) return;
+		if (pressed === "Escape") set(asked, keys[asked]);
+		else if (["Backspace", "Delete"].includes(pressed)) set(asked, "");
+		else if (plain(pressed) && !/^(Shift\+)?(Tab|Space|F\d+)$/.test(pressed)) told.textContent = "Use Ctrl or Alt with it, or it gets in the way when you type.";
+		else if (name) told.textContent = `${pressed} is already for ${name}.`;
+		else { told.textContent = ""; set(asked, pressed); }
+	});
+	box.addEventListener("cancel", (e) => { if (asked) e.preventDefault(); });
+	const why = Object.assign(document.createElement("p"), { textContent: "Keys without Ctrl or Alt work from the message box, or when nothing is selected. Space only while the box is empty. Press Esc first to use them as usual on that page. If a key does nothing, your browser keeps it for itself: choose another. This browser remembers them." });
+	const row = document.createElement("div"), [usual, ready] = ["Reset", "Done"].map((textContent) => Object.assign(document.createElement("button"), { type: "button", textContent }));
+	usual.onclick = () => { asked = null; for (const id of Object.keys(keys)) delete keys[id]; Object.assign(keys, USUAL); localStorage.removeItem("hotkeys"); told.textContent = "Reset"; draw(); };
+	ready.className = "solid";
+	ready.onclick = () => box.close();
+	row.append(usual, ready);
+	box.append(rows, told, why, row);
+	box.onclose = () => { box.remove(); $("#keys").focus(); };
+	document.body.append(box);
+	draw();
+	box.showModal();
+	ready.focus();
+}
+if ($("#keys")) {
+	$("#keys").hidden = false;
+	$("#keys").onclick = hotkeys;
 }
 
 /* The settings lie over the page on all but wide screens */
@@ -530,7 +1138,11 @@ if (write) {
 const wide = matchMedia("(min-width:1401px)");
 let openedHere = false, wasOpen = false;
 function overlay() {
+	if (!pane && !wasOpen) return;
 	const open = !!pane && location.hash === "#settings" && !wide.matches;
+	// After a switch to another agent, browsers no longer see by themselves that the address points at it.
+	pane?.classList.toggle("over", location.hash === "#settings");
+	pane?.classList.toggle("away", location.hash !== "#settings");
 	for (const e of [$("body>nav"), $("main")]) e.inert = open;
 	if (open && !wasOpen) pane.focus({ preventScroll: true });
 	if (!open && wasOpen) $(".gear").focus({ preventScroll: true });
@@ -542,13 +1154,13 @@ function close() {
 	else location.replace("#");
 	openedHere = false;
 }
-if (pane) {
-	addEventListener("hashchange", overlay);
-	wide.addEventListener("change", overlay);
-	$(".gear").addEventListener("click", () => { openedHere = true; });
-	$(".close a").addEventListener("click", (e) => { e.preventDefault(); close(); });
-	overlay();
-}
+addEventListener("hashchange", overlay);
+wide.addEventListener("change", overlay);
+document.addEventListener("click", (e) => {
+	if (e.target.closest(".gear")) openedHere = true;
+	else if (pane?.contains(e.target) && e.target.closest(".close a")) { e.preventDefault(); close(); }
+});
+overlay();
 document.addEventListener("keydown", (e) => {
 	if (e.key !== "Escape" || $("dialog[open],#menu")) return;
 	const search = $(".search[open]");
@@ -557,7 +1169,7 @@ document.addEventListener("keydown", (e) => {
 	else shut();
 });
 // What is behind it cannot be clicked, so such a click lands on the body.
-document.addEventListener("click", (e) => { if (e.target !== document.body) return; if (wasOpen) close(); else if ($("main").inert) shut(); });
+document.addEventListener("click", (e) => { if (e.target !== document.body) return; if (wasOpen) close(); else if (opened() && $("main").inert) shut(); });
 $(".back")?.addEventListener("click", (e) => {
 	if (document.referrer !== location.origin + "/") return;
 	e.preventDefault();
@@ -567,10 +1179,20 @@ $(".back")?.addEventListener("click", (e) => {
 /* The keyboard on a phone: Android makes the page smaller by itself, an iPhone lays it over the page. */
 
 let ended = true;
-if (thread) {
-	new ResizeObserver(() => { if (ended) thread.scrollTop = thread.scrollHeight; }).observe(thread);
-	thread.addEventListener("scroll", () => { ended = atEnd(); }, { passive: true });
+const grows = new ResizeObserver(() => { if (ended) thread.scrollTop = thread.scrollHeight; });
+/** What the middle of the page needs, each time it is another one. */
+function dressMain() {
+	$(".search")?.addEventListener("toggle", (e) => { if (e.target.open) $("input", e.target).focus(); });
+	grows.disconnect();
+	if (!thread) return;
+	ended = true;
+	grows.observe(thread);
+	thread.addEventListener("scroll", () => {
+		ended = atEnd();
+		if (ended) $("#fresh").hidden = true;
+	}, { passive: true });
 }
+dressMain();
 window.visualViewport?.addEventListener("resize", () => {
 	const covered = innerHeight - visualViewport.height * visualViewport.scale > 100;
 	document.documentElement.style.setProperty("--full", covered ? `${visualViewport.height}px` : "100dvh");
@@ -837,8 +1459,10 @@ async function openPart(link) {
 	document.body.classList.add("docked");
 	cover();
 	tell(box);
+	dressSettings();
 	box.focus({ preventScroll: true });
-	if (at) $(`#${at}`, box)?.scrollIntoView();
+	const part = at && $(`#${at}`, box);
+	if (part) { shutBox(part, false); part.scrollIntoView(); }
 	const whole = fitted || away;
 	whole ? fit() : draw();
 	const card = $(".card.open,.frame.open", canvas);
@@ -1045,8 +1669,6 @@ document.addEventListener("click", (e) => {
 	else if ("back" in b.dataset) { e.preventDefault(); history.back(); }
 	else copy(b);
 });
-$(".search")?.addEventListener("toggle", (e) => { if (e.target.open) $("input", e.target).focus(); });
-thread?.addEventListener("scroll", () => { if (atEnd()) $("#fresh").hidden = true; }, { passive: true });
 
 for (const r of regions) dress(r);
 tell();
@@ -1062,3 +1684,4 @@ addEventListener("load", () => {
 	history.replaceState(null, "", location.pathname + location.hash);
 });
 timer = setTimeout(refresh, 2000);
+setTimeout(warm, 300);

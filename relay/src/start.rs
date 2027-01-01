@@ -1,5 +1,10 @@
 //! What the install command runs. It holds no key: that machine makes its own.
-use crate::yard::{Agent, HARNESSES, harness};
+use maud::{Html, html};
+
+use crate::{
+	ui::{View, chips, copy_label, titled},
+	yard::{Agent, HARNESSES, harness},
+};
 
 /// Everything that ends up in the script is checked before it gets here. It chooses one of the relay's `endpoints`, and `hosts` are what the
 /// container may reach on a private network, with `pi_host` when it runs on Pi. `saved`: the harnesses that the relay has a login for.
@@ -21,6 +26,47 @@ pub fn start_script(image: &str, agent: &Agent, url: &str, endpoints: &[String],
 		.replace("@SAVED@", &saved.join(" "))
 		.replace("@PI_HOST@", pi_host)
 		.replace("@INVITED@", if invited { "yes" } else { "" })
+}
+
+/// The command for several agents. `agents` have who has a saved login for their harness.
+pub fn swarm_script(origin: &str, code: &str, agents: &[(Agent, bool)]) -> String {
+	let how = |a: &Agent, saved: bool| if a.session { "ask" } else if a.harness == HARNESSES[0].id { "claude" } else if saved { "quiet" } else { "ask" };
+	let mut rows: Vec<_> = agents.iter().map(|(a, saved)| (how(a, *saved), a)).collect();
+	// The first one runs in sight, so it is one whose login the others can use. Those that ask come last.
+	rows.sort_by_key(|(how, _)| ["claude", "quiet", "ask"].iter().position(|h| h == how));
+	let rows: Vec<_> = rows.iter().map(|(how, a)| format!("{}:{}:{how}", a.name, a.harness)).collect();
+	include_str!("../assets/swarm.sh").replace("@ORIGIN@", origin).replace("@CODE@", code).replace("@AGENTS@", &rows.join(" "))
+}
+
+/// How many seconds the page with that command stays. Then it makes a new one, before the old one ends.
+pub const SWARM_PAGE_S: u64 = 280;
+pub fn swarm_path<'a>(names: impl IntoIterator<Item = &'a String>) -> String {
+	format!("/install?{}", url::form_urlencoded::Serializer::new(String::new()).extend_pairs(names.into_iter().map(|n| ("agents", n))).finish())
+}
+/// `new` are the agents that no machine has, and `code` is for the `chosen` ones.
+pub fn swarm_page(view: &View, origin: &str, new: &[&String], chosen: &[String], code: Option<&str>) -> Html {
+	let claude = view.agents.iter().filter(|a| chosen.contains(&a.name) && !a.session && a.harness == HARNESSES[0].id).count();
+	titled("Install together", html! {
+		div.page {
+			@if let Some(code) = code {
+				@let command = format!("bash -c \"$(curl -fsSL {origin}/join/{code})\"");
+				section.part.box.setup {
+					h3 { @if chosen.len() == 1 { "One command for " (chosen[0]) } @else { "One command for " (chosen.len()) " agents" } }
+					p { "Run this on the machine that will hold them. It works once. Start it within 5 minutes: after that, this page shows a new one." }
+					pre { (command) }
+					button.solid type="button" data-copy=(command) { (copy_label("Copy command")) }
+					@if claude > 0 { p { "It asks you to log in to Claude once. All agents on Claude Code here then use that login, and can read it. It stays on that machine." } }
+					p { "That machine needs Linux and Docker, and enough memory: each agent may use up to 4 GB. They share no folder with it. Their dots in the list turn green when they are in the yard." }
+				}
+			} @else if new.is_empty() { p { "Every agent is installed. " a href="/new" { "Add new ones" } } }
+			@if !new.is_empty() {
+				form.apart method="get" action="/install" {
+					fieldset { legend { "Not installed yet" } (chips("agents", new.iter().copied(), chosen, "")) }
+					button { "Make a command for these" }
+				}
+			}
+		}
+	})
 }
 
 #[cfg(test)]
@@ -79,6 +125,17 @@ mod tests {
 		assert_eq!(token("", "", "", "", false), "asked");
 		assert_eq!(token("", "", "shared", "saved", false), "asked");
 		assert_eq!(token("", "", "shared", "saved", true), "yes", "logged in with the button");
+	}
+
+	#[test]
+	fn a_swarm_starts_with_who_can_share_its_login_and_ends_with_who_asks() {
+		let agent = |name: &str, harness: &str, session| Agent { name: name.into(), harness: harness.into(), session, ..Agent::default() };
+		let agents = [(agent("s", "claude-code", true), false), (agent("p", "pi", false), false), (agent("c", "codex", false), true), (agent("a", "claude-code", false), false)];
+		let script = swarm_script("https://yard.example", "c0de", &agents);
+		assert!(script.contains("\nagents=(a:claude-code:claude c:codex:quiet s:claude-code:ask p:pi:ask)\n"));
+		assert!(script.contains("\norigin=https://yard.example code=c0de\n"));
+		assert!(Command::new("bash").args(["-n", "-c", &script]).status().unwrap().success());
+		assert!(!Command::new("bash").args(["-c", &swarm_script("u", "c", &[])]).status().unwrap().success(), "a used command installs nobody");
 	}
 
 	#[test]

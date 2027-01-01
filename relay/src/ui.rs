@@ -11,7 +11,7 @@ use crate::{
 	bao::Login,
 	markdown::rich,
 	git,
-	yard::{Agent, Chat, GUIDE_STEPS, HARNESSES, Harness, Logged, Reported, SharedGit, Step, Todo, harness, may_send, person_of, refuse, system},
+	yard::{Agent, Chat, GUIDE_STEPS, HARNESSES, Harness, Logged, Reported, SharedGit, Step, Todo, harness, is_person, may_send, person_of, refuse, system},
 	servers,
 };
 
@@ -45,8 +45,8 @@ pub struct View {
 	pub chat: Option<Chat>,
 	/// The category that is asked for, or "" for a new one.
 	pub category: String,
-	/// Every category, also those without agents. Only administrators get this.
-	pub categories: BTreeSet<String>,
+	/// Every category in its order, also those without agents. Only administrators get this.
+	pub categories: Vec<String>,
 	/// The step of the setup guide. Only administrators get this.
 	pub guide: Option<usize>,
 	/// The categories whose agents may all message each other. Only administrators get this.
@@ -125,6 +125,7 @@ const WARN: &str = "M12 4l9 16H3zM12 10v4M12 17h.01";
 const CLOCK: &str = "M12 4a8 8 0 1 0 0 16a8 8 0 0 0 0-16zM12 8v4l3 2";
 const CRANE: &str = "M7 21V4M3 8h18M7 4l12 4M17 8v5M15 13h4v3h-4zM4 21h6";
 const LOGOUT: &str = "M10 4H5v16h5M14 8l4 4-4 4M18 12H9";
+const KEYS: &str = "M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M18 10h.01M8 14h8";
 const MINUS: &str = "M8 11h6M11 5a6 6 0 1 0 0 12a6 6 0 0 0 0-12zM15.5 15.5L20 20";
 const ZOOM: &str = "M8 11h6M11 8v6M11 5a6 6 0 1 0 0 12a6 6 0 0 0 0-12zM15.5 15.5L20 20";
 const FIT: &str = "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5";
@@ -346,9 +347,12 @@ fn list(view: &View) -> Html {
 	// What somebody put in a category stays there, also when it needs somebody: it has its mark. Users see none, whose names may say too much.
 	let admin = view.user.admin;
 	let (grouped, others): (Vec<_>, Vec<_>) = view.agents.iter().partition(|a| admin && !a.group.is_empty());
-	let mut groups: BTreeMap<_, Vec<&Agent>> = view.categories.iter().map(|c| ((c.to_lowercase(), c), vec![])).collect();
+	let mut groups: Vec<(&String, Vec<&Agent>)> = view.categories.iter().map(|c| (c, vec![])).collect();
 	for a in grouped {
-		groups.entry((a.group.to_lowercase(), &a.group)).or_default().push(a);
+		match groups.iter_mut().find(|(c, _)| **c == a.group) {
+			Some((_, agents)) => agents.push(a),
+			None => groups.push((&a.group, vec![a])),
+		}
 	}
 	let (stuck, fine): (Vec<_>, Vec<_>) = others.into_iter().partition(|a| needs_somebody(a));
 	let (sessions, own): (Vec<_>, Vec<_>) = fine.into_iter().partition(|a| a.session);
@@ -358,8 +362,8 @@ fn list(view: &View) -> Html {
 				li { a.all href="/all" aria-current=[["/", "/all"].contains(&view.path.as_str()).then_some("page")] { span.av { (icon(ALL)) } "All messages" } }
 				@if view.user.admin { li { a.all href=(SITE) aria-current=[is_site(view).then_some("page")] { span.av { (icon(CRANE)) } "Construction Site" } } }
 			}
-			@for ((_, title), agents) in &groups {
-				@let title_link = html! { a.category href=(category_path(title)) data-open title={ "Edit " (title) } { (title) (icon(SETTINGS)) } };
+			@for (title, agents) in &groups {
+				@let title_link = html! { a.category href=(category_path(title)) data-open title={ "Edit " (title) ", or drag it to another place" } { (title) (icon(SETTINGS)) } };
 				section data-group=(title) { @if agents.is_empty() { h2 { (title_link) } p { "No agents" } } @else { (group(title_link, "", view, agents)) } }
 			}
 			section data-group="" {
@@ -414,7 +418,7 @@ fn message(m: &Logged, older: &[&Logged], view: &View) -> Html {
 	let asker = older.iter().rev().find(|b| b.from == "operator" && b.to == m.from).map_or_else(|| view.operator.clone(), |b| writer(b));
 	let follows = older.last().is_some_and(|b| b.from == m.from && b.name == m.name && b.to == m.to && b.answers == m.answers && m.at - b.at < 300_000);
 	let mine = m.from == view.user.sender();
-	let to: Vec<&str> = if m.to.is_empty() { m.answers.split(',').filter(|a| !a.is_empty()).collect() } else { vec![&m.to] };
+	let to = receivers(m);
 	html! {
 		li.mine[mine].follows[follows] data-id=(m.id) data-from=(who(&m.from, &from, view)) {
 			@if !follows {
@@ -520,6 +524,32 @@ fn step(s: &Step) -> Html {
 	html! { details class={ "step " (class) } data-step=(s.id) { summary { i.n { (icon(path)) } b { (label) } span { (first) } } pre tabindex="0" { "\n" (s.text) } } }
 }
 
+/// Nobody reads it but agents. What also answers a person is for that person.
+fn between_agents(m: &Logged) -> bool {
+	let to = receivers(m);
+	!is_person(&m.from) && !to.is_empty() && !to.iter().any(|id| is_person(id))
+}
+fn receivers(m: &Logged) -> Vec<&str> {
+	if m.to.is_empty() { m.answers.split(',').filter(|a| !a.is_empty()).collect() } else { vec![&m.to] }
+}
+/// Neighbours that are `like` each other together, with the place of the first.
+fn runs_of<'a, 'b>(log: &'b [&'a Logged], like: impl Fn(&Logged) -> bool) -> Vec<(usize, &'b [&'a Logged])> {
+	let mut at = 0;
+	log.chunk_by(|a, b| like(a) == like(b)).map(|run| { at += run.len(); (at - run.len(), run) }).collect()
+}
+/// What agents said to each other, closed until somebody wants to see it. A search found something in there, so then it is open.
+fn agent_talk(run: &[&Logged], view: &View, messages: Html) -> Html {
+	let own = view.agent.as_ref().map_or("", |a| &a.name);
+	let others: BTreeSet<&str> = run.iter().flat_map(|m| receivers(m).into_iter().chain([m.from.as_str()])).filter(|id| *id != own).collect();
+	let others: Vec<String> = others.into_iter().map(|id| who(id, "", view)).collect();
+	html! {
+		details.talk data-step={ "talk-" (run[0].id) } open[!view.find.is_empty()] {
+			summary { (icon(ALL)) b { "Agent conversation" } span { (run.len()) @if run.len() == 1 { " message" } @else { " messages" } @if !others.is_empty() { " with " (several(&others, "", "agents")) } } (icon(NEXT)) }
+			ol { (messages) }
+		}
+	}
+}
+
 fn thread(view: &View) -> Html {
 	let oldest_first: Vec<_> = view.log.iter().rev().collect();
 	html! {
@@ -529,7 +559,12 @@ fn thread(view: &View) -> Html {
 				p.edge { a.button href={ "?" (query) } { "Older messages" } }
 			} @else if !view.before.is_empty() { p.edge { "Nothing older is kept." } }
 			@if !oldest_first.is_empty() {
-				ol { @for (i, m) in oldest_first.iter().enumerate() { (message(m, &oldest_first[..i], view)) } }
+				ol {
+					@for (at, run) in runs_of(&oldest_first, |m| view.agent.is_some() && between_agents(m)) {
+						@let messages = html! { @for (i, m) in run.iter().enumerate() { (message(m, &oldest_first[..at + i], view)) } };
+						@if view.agent.is_some() && between_agents(run[0]) { li { (agent_talk(run, view, messages)) } } @else { (messages) }
+					}
+				}
 			} @else if !view.find.is_empty() {
 				p.empty { "No message has “" (view.find) "” in it." }
 			} @else if view.archive && view.chat.is_none() && view.before.is_empty() {
@@ -557,6 +592,7 @@ fn thread(view: &View) -> Html {
 						}
 						pre { (command) }
 						button.solid type="button" data-copy=(command) { (copy_label("Copy command")) }
+						@if view.agents.iter().filter(|a| a.is_new()).count() > 1 { p { "Others to install on the same machine? " a href="/install" { "One command for all of them" } } }
 						p.waiting { "This page shows it when the machine answers." }
 					}
 				}
@@ -703,7 +739,7 @@ fn newest(view: &View) -> Html {
 pub fn copy_button(text: &str, label: &str) -> Html {
 	html! { button.copy type="button" data-copy=(text) aria-label=(label) title=(label) { (icon(COPY)) span.ok { (icon(CHECK)) } } }
 }
-fn copy_label(label: &str) -> Html {
+pub fn copy_label(label: &str) -> Html {
 	html! { span { (label) } span.ok aria-hidden="true" { "Copied" } }
 }
 
@@ -834,6 +870,12 @@ pub fn category(view: &View, aegis: &Aegis, hosts: &[String], just: &str) -> any
 					@if on < count { (button("on", "", None, html! { (icon(POWER)) "Turn all on" })) }
 					@if on > 0 { (button("off", "", Some(format!("Turn all agents in {name} off? What they are doing stops now. Those messages and new ones wait until you turn them on.")), html! { (icon(POWER)) "Turn all off" })) }
 					@if synced > 0 { (button("sync", "", Some(format!("Sync the instructions of {synced} agents? They go one after another, 15 seconds apart. Sessions restart.")), html! { (icon(SYNC)) "Sync instructions" })) }
+					@if count > 0 { a.button href=(crate::templates::path_of("category", name)) { (icon(COPY)) "Copy or save as template" } }
+					@let lent = members.iter().filter(|a| !a.lent.is_empty()).count();
+					@if lent > 0 { (button("release", "", Some(format!("Release {lent} agents from {name}? They lose its instructions, keys and repositories, and are free for other work. Clones with work that is not pushed are set aside in their containers.")), html! { (icon(RETURN)) "Release the team" })) }
+					@else if members.iter().any(|a| !a.spare && !a.session && !a.orchestrator) { (button("spare", "", Some(format!("Make the agents in {name} available? Orchestrators may then put a template on them, which replaces what they have now: instructions, keys, repositories and account in Aegis.")), html! { (icon(CHECK)) "Make all available" })) }
+					@let new: Vec<_> = members.iter().filter(|a| a.is_new()).map(|a| &a.name).collect();
+					@if !new.is_empty() { a.button href=(crate::start::swarm_path(new.iter().copied())) { (icon(SERVERS)) "Install " (new.len()) " together" } }
 				}
 				@if count > 0 { p { (on) " of " (count) " on" (did(just, "sync", "Sync asked")) } }
 			}
@@ -864,8 +906,16 @@ pub fn category(view: &View, aegis: &Aegis, hosts: &[String], just: &str) -> any
 				@if ready > 0 { form method="post" action=(go("add")) { (hidden) (git::add_field()) div.save { button { "Add for everyone" } (did(just, "add", "Added")) } } }
 				@if !left_out.is_empty() { p { "Not for " (left_out.join(", ")) ". Set up Git in their settings first." } }
 			}))
-			(part("cat-name", SETTINGS, "Name", html! {
+			(part("cat-name", SETTINGS, "Name and place", html! {
 				form method="post" action=(go("rename")) { (hidden) input name="to" required maxlength="40" value=(name) aria-label="Name" autocomplete="off"; div.save { button { "Rename" } (did(just, "rename", "Renamed")) } }
+				@if let Some(at) = view.categories.iter().position(|c| c == name) {
+					@let place = |before: &str, label: &str| html! { form method="post" action=(go("move")) { (hidden) input type="hidden" name="before" value=(before); button { (label) } } };
+					div.acts {
+						@if at > 0 { (place(&view.categories[at - 1], "Move up")) }
+						@if at + 1 < view.categories.len() { (place(view.categories.get(at + 2).map_or("", |c| c), "Move down")) }
+					}
+					(did(just, "move", "Moved"))
+				}
 				(button("delete", "danger", Some(format!("Delete the category {name}? Its agents stay, without a category. They can then no longer message each other because of it.")), html! { "Delete this category" }))
 			}))
 		}
@@ -879,7 +929,7 @@ pub fn shows_aegis(view: &View) -> bool {
 pub fn live(view: &View, aegis: &Aegis) -> Html {
 	html! { (list(view)) (guide(view)) @if let Some(a) = &view.agent { (status(a)) } @if is_site(view) { (site(view, aegis)) } @else { (thread(view)) }
 		@if let (true, Some(a)) = (view.user.admin, &view.agent) {
-			(instructions(a)) (reach_value(a, view)) (people_value(a)) (aegis_value(a, aegis)) (aegis_why(a)) (git::value(a)) (git::why(a)) (servers::states(a)) (servers::names(a)) (sign_in_state(a))
+			(instructions(a)) (reach_value(a, view)) (people_value(a)) (aegis_value(a, aegis)) (aegis_why(a)) (git::value(a)) (git::why(a)) (servers::states(a)) (servers::access_now(a)) (servers::names(a)) (sign_in_state(a))
 		}
 	}
 }
@@ -993,10 +1043,10 @@ fn account_form(a: &Agent, catalog: &Catalog, role: &str, teams: &[String]) -> H
 }
 
 /// The user of its key, unless Aegis no longer takes that key: somebody can delete the user or make a new key there.
-fn key_owner<'a>(a: &Agent, catalog: &'a Catalog) -> Option<&'a crate::aegis::User> {
+pub fn key_owner<'a>(a: &Agent, catalog: &'a Catalog) -> Option<&'a crate::aegis::User> {
 	catalog.users.iter().find(|u| u.id.to_string() == a.aegis_user && (a.aegis_key_id.is_empty() || u.api_key_id.as_deref() == Some(&a.aegis_key_id)))
 }
-fn scopes(user: &crate::aegis::User, kind: &str) -> Vec<String> {
+pub fn scopes(user: &crate::aegis::User, kind: &str) -> Vec<String> {
 	user.scopes.iter().filter(|s| s.r#type == kind).map(|s| s.value.clone()).collect()
 }
 fn aegis_value(a: &Agent, aegis: &Aegis) -> Html {
@@ -1234,24 +1284,130 @@ fn runs_on(a: &Agent, view: &View, just: &str) -> Html {
 	}
 }
 
+/// The start of a skill or subagent between two lines of `---`: its name and description, and what comes after it.
+/// shortcut: only these two values, also as a block under `>` or `|`. A YAML library when more is needed.
+fn front(text: &str) -> (String, String, &str) {
+	let Some((head, body)) = text.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---")) else { return (String::new(), String::new(), text) };
+	let body = body.split_once('\n').map_or("", |(_, body)| body);
+	let value = |key: &str| {
+		let mut lines = head.lines().skip_while(|l| !l.starts_with(key));
+		let first = lines.next().map_or("", |l| l[key.len()..].trim());
+		let first = if first.starts_with(['>', '|']) { "" } else { first };
+		let rest = lines.take_while(|l| l.is_empty() || l.starts_with([' ', '\t'])).map(str::trim);
+		let whole = [first].into_iter().chain(rest).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+		['"', '\''].iter().find_map(|q| whole.strip_prefix(*q)?.strip_suffix(*q)).map(Into::into).unwrap_or(whole)
+	};
+	(value("name:"), value("description:"), body)
+}
+const KINDS: [&str; 5] = ["Instructions", "Skills", "Subagents", "Memory", "Other files"];
+/// Which of `KINDS` a file is, by its name and the nearest folder that says so.
+fn kind_of(path: &str) -> usize {
+	let (folder, file) = path.rsplit_once('/').unwrap_or(("", path));
+	match file {
+		"SKILL.md" => 1,
+		"CLAUDE.md" | "CLAUDE.local.md" | "AGENTS.md" | "GEMINI.md" | "copilot-instructions.md" => 0,
+		_ => folder.rsplit('/').find_map(|f| match f {
+			"rules" => Some(0),
+			"agents" => Some(2),
+			"memory" => Some(3),
+			"skills" | "commands" => Some(4),
+			_ => None,
+		}).unwrap_or(4),
+	}
+}
+/// A folder in the tree of what an agent reads. A file has its name, what it says it is for, its path and its kind.
+#[derive(Default)]
+struct Folder<'a> {
+	folders: BTreeMap<&'a str, Folder<'a>>,
+	files: Vec<(String, String, &'a str, usize)>,
+}
+/// Where a file counts: in every repository (""), or in one. And its path from there.
+/// What a harness reads in a repository is in its first folder, or in one that starts with a dot.
+fn place(path: &str) -> (&str, &str) {
+	let Some(inside) = path.strip_prefix("/work/") else {
+		return ("", path.strip_prefix("/home/").and_then(|p| p.split_once('/')).map_or(path, |(_, rest)| rest));
+	};
+	let end = inside.find("/.").or_else(|| inside.rfind('/'));
+	match end {
+		Some(end) if !inside.starts_with('.') => (&inside[..end], &inside[end + 1..]),
+		_ => ("/work", inside),
+	}
+}
+fn tree<'a>(files: &'a [crate::yard::File]) -> BTreeMap<&'a str, Folder<'a>> {
+	let mut roots: BTreeMap<&str, Folder> = BTreeMap::new();
+	for f in files {
+		let (root, rest) = place(&f.path);
+		let (kind, (name, about, _)) = (kind_of(&f.path), front(&f.text));
+		let mut parts: Vec<&str> = rest.split('/').collect();
+		let mut label = parts.pop().unwrap_or_default();
+		// The file of every skill has the same name, so its folder is the skill.
+		if kind == 1 && let Some(folder) = parts.pop() { label = folder; }
+		let folder = parts.into_iter().fold(roots.entry(root).or_default(), |at, part| at.folders.entry(part).or_default());
+		folder.files.push((if [1, 2].contains(&kind) && !name.is_empty() { name } else { label.into() }, about, &f.path, kind));
+	}
+	roots
+}
+/// Folders with only one folder in them share a row.
+fn joined<'a>(name: &str, mut folder: &'a Folder<'a>) -> (String, &'a Folder<'a>) {
+	let mut name = name.to_string();
+	while let (true, 1, Some((more, next))) = (folder.files.is_empty(), folder.folders.len(), folder.folders.first_key_value()) {
+		name = format!("{name}/{more}");
+		folder = next;
+	}
+	(name, folder)
+}
+fn branches(folder: &Folder, page: &str) -> Html {
+	html! {
+		@for (name, inner) in &folder.folders {
+			@let (name, inner) = joined(name, inner);
+			details open { summary { (icon(NEXT)) span { (name) "/" } } div { (branches(inner, page)) } }
+		}
+		@for (name, about, path, kind) in &folder.files {
+			a class={ "k" (kind) } href=(page) data-file=(path) title=(about) { (icon(FILE)) span { (name) } }
+		}
+	}
+}
+/// Every file it reads, as a tree. Only names: the script gets the texts from the page of `reads` when somebody opens or searches one.
+fn files(a: &Agent, reported: Option<&Reported>) -> Html {
+	let page = format!("/agents/{}{READS}", a.name);
+	let Some(r) = reported.filter(|r| !r.files.is_empty()) else { return html! { p { a href=(page) { "What this agent reads" } } } };
+	let roots = tree(&r.files);
+	html! {
+		div.files data-files=(page) data-at=(r.at) {
+			input type="search" hidden aria-label="Search its files" placeholder="Search its files" autocomplete="off";
+			div.tree role="group" aria-label="Files it reads" {
+				@for (root, folder) in &roots {
+					details.root open[root.is_empty() || roots.len() <= 4] {
+						summary { (icon(NEXT)) span { @if root.is_empty() { "Global" } @else if *root == "project" { "Shared folder" } @else if *root == "/work" { "Its work folder" } @else { (root) } } small { @if root.is_empty() { "In every repository" } @else { "This repository only" } } }
+						div { (branches(folder, &page)) }
+					}
+				}
+			}
+			p.sorts { @for (kind, label) in KINDS.iter().enumerate() { @if r.files.iter().any(|f| kind_of(&f.path) == kind) { span class={ "k" (kind) } { (label) } } } }
+			p.none role="status" hidden { "No file has that in it." }
+			div.shown hidden {}
+			p { a href=(page) { "Everything this agent reads" } ", with ClankYard's own rules and tools." }
+		}
+	}
+}
+
 /// Its global instructions, to edit unless Aegis writes them. `kept` is what was saved here, and otherwise its container says what is there.
 pub fn own_instructions(a: &Agent, kept: Option<String>, reported: Option<&Reported>, just: &str) -> Html {
 	let file = harness(&a.harness).map_or("", |h| h.instructions);
 	let linked = !a.aegis_user.is_empty();
 	let there = || reported.and_then(|r| r.files.iter().find(|f| f.path.ends_with(&format!("/{file}")))).map(|f| f.text.clone());
-	let text = if linked { there() } else { kept.or_else(there) }.unwrap_or_default();
+	let text = kept.or_else(there).unwrap_or_default();
 	html! {
-		@if linked {
-			p { "Aegis writes these, from its role and teams. Change them there." }
-			textarea rows="8" readonly aria-label="Instructions" { "\n" (text) }
-		} @else {
+		@if linked { p { "Aegis writes its instructions and skills, from its role and teams. Change them there." } }
+		@else {
 			form method="post" action=(on_agent(a, "instructions")) {
-				label { "What it always reads first" textarea name="text" rows="8" maxlength="20000" spellcheck="false" placeholder="Who it is, how it works, what it must never do" { "\n" (text) } }
+				label { "Global instructions" textarea.code-text name="text" rows="14" maxlength="20000" spellcheck="false" placeholder="Who it is, how it works, what it must never do" { "\n" (text) } }
 				div.save { button { "Save" } (saved(just, "instructions")) }
 			}
 			p { "Kept in its container as " code { "~/" (file) } ". " @if a.session { "Counts in new conversations. Sync instructions gives it to open ones too." } @else { "Counts from its next message." } }
 			p { a href="https://aegis.krathos.systems" target="_blank" rel="noreferrer" { "Aegis" } " can write these for many agents at once, by role, team and repository." }
 		}
+		(files(a, reported))
 	}
 }
 
@@ -1270,12 +1426,21 @@ fn settings(a: &Agent, view: &View, endpoints: &[String], aegis: &Aegis, more: &
 				div.acts {
 					@if a.off { (post(a, "on", "solid", None, html! { (icon(POWER)) "Turn on" })) } @else { (post(a, "off", "", turn_off(a), html! { (icon(POWER)) "Turn off" })) }
 					@if !a.aegis_user.is_empty() || a.session { (post(a, "reload", "", sync_question(a), html! { (icon(SYNC)) "Sync instructions" })) }
+					a.button href=(crate::templates::path_of("agent", name)) { (icon(COPY)) "Copy or save as template" }
 				}
 				@if a.orchestrator {
 				p { b { "Orchestrator. " } "It can message every agent, and change their descriptions, categories, instructions, models, repositories, MCP servers and who they message. It can also turn them off and on, and start them fresh." }
 				(post(a, "demote", "", None, html! { "Make it a normal agent" }))
 			} @else {
 				(post(a, "promote", "", Some(format!("Make {name} an orchestrator? It can then message every agent, change their instructions, give them repositories and MCP servers, and turn them off. Whoever may message {name} can ask it to.")), html! { (icon(CROWN)) "Make it an orchestrator" }))
+			}
+			@if !a.session && !a.orchestrator {
+				(at_once(&on_agent(a, "spare"), "", just, html! {
+					div.rows { label { span { b { "Available for other work" }
+						@if a.lent.is_empty() { "An orchestrator may put a template on it. What it has now is then replaced: its instructions, keys, repositories and account in Aegis." }
+						@else { "It works from the template " (a.lent) ". Switch this off to keep it so." }
+					} input.switch type="checkbox" name="spare" value="1" checked[a.spare]; } }
+				}))
 			}
 			@if a.off { p { "Off: it does nothing, and its messages wait." } }
 				p.synced { (instructions(a)) }
@@ -1294,10 +1459,7 @@ fn settings(a: &Agent, view: &View, endpoints: &[String], aegis: &Aegis, more: &
 				}))
 			}))
 			@if !a.session { (part("set-harness", PLAY, "Harness and model", runs_on(a, view, just))) }
-			(part("set-instructions", PEN, "Instructions", html! {
-				(more.instructions)
-				p { a href={ "/agents/" (name) (READS) } { "What this agent reads" } }
-			}))
+			(part("set-instructions", PEN, "Instructions and skills", more.instructions.clone()))
 			(part("set-git", BRANCH, "Git", more.git.clone()))
 			(part("set-mcp", TOOL, "MCP servers", more.servers.clone()))
 			(part("set-aegis", SHIELD, "Aegis", html! { (context(a, aegis, just)) (more.aegis_access) }))
@@ -1338,16 +1500,25 @@ fn settings(a: &Agent, view: &View, endpoints: &[String], aegis: &Aegis, more: &
 fn back() -> Html {
 	html! { a.icon.back href="/" aria-label="Back to the list" { (icon(BACK)) } }
 }
-fn titled(title: &str, inner: Html) -> Html {
+pub fn titled(title: &str, inner: Html) -> Html {
 	html! { main { header { (back()) h1 { (title) } } (inner) } }
 }
 
-fn new_agent() -> Html {
+/// Of one setup at once.
+pub const MANY: usize = 50;
+pub fn how_many() -> Html {
+	html! { label { "How many" input type="number" name="many" value="1" min="1" max=(MANY) inputmode="numeric" aria-describedby="many-help"; } p #many-help { "More than one get a number after their name, and one install command together" } }
+}
+fn new_agent(view: &View, templates: &Html) -> Html {
 	titled("New agent", html! {
-		form.page method="post" action="/agents" {
+		div.page {
+			form method="post" action="/agents" {
 			label { "Name"
 				input name="name" required pattern="[a-z][a-z0-9\\-]{0,30}" autocapitalize="none" autocomplete="off" spellcheck="false" aria-describedby="name-help"; }
 			p #name-help { "Small letters, digits and dashes, for example builder" }
+				(how_many())
+				label { "Category" input name="into" maxlength="40" list="categories" autocomplete="off" placeholder="None"; }
+				datalist #categories { @for c in &view.categories { option value=(c) {} } }
 			fieldset.kinds {
 				legend { "Kind" }
 				@for (value, (title, about)) in [("", AGENT), ("remote", SESSION)] {
@@ -1355,6 +1526,8 @@ fn new_agent() -> Html {
 				}
 			}
 			button.solid { "Create agent" }
+			}
+			(templates)
 		}
 	})
 }
@@ -1403,7 +1576,7 @@ fn account_page(view: &View, logins: &Html, just: &str) -> Html {
 
 /// What counts for the whole yard, with a menu of its own. The settings icon opens the first one.
 pub const OVERVIEW: &str = "/settings";
-const SERVER: [(&str, &str); 5] = [(OVERVIEW, "Overview"), ("/logins", "Logins"), ("/git", "Git"), ("/aegis", "Aegis"), ("/people", "Users")];
+const SERVER: [(&str, &str); 6] = [(OVERVIEW, "Overview"), ("/logins", "Logins"), ("/git", "Git"), ("/aegis", "Aegis"), ("/people", "Users"), ("/backup", "Backup")];
 pub fn server_settings(path: &str, inner: Html) -> Html {
 	titled("Server settings", html! {
 		nav.tabs aria-label="Server settings" {
@@ -1590,7 +1763,7 @@ fn people(view: &View, just: &str) -> Html {
 	})
 }
 
-fn chat(view: &View, a: &Agent) -> Html {
+pub fn chat(view: &View, a: &Agent) -> Html {
 	let hint = format!("Message {}", a.name); // a description can fill the whole box on a phone
 	html! {
 		main {
@@ -1643,6 +1816,8 @@ pub fn page(view: &View, endpoints: &[String], aegis: &Aegis, more: &More, just:
 		(_, "/account") => "Your account",
 		(_, SITE | MACHINES) => "Construction Site",
 		(_, "/category") => "Category",
+		(_, "/template") => "Template",
+		(_, "/install") => "Install together",
 		(_, path) if beyond(path) == Some(READS) => "What it reads",
 		(_, path) if beyond(path) == Some(STEPS) => "What it did",
 		(_, path) => SERVER.iter().find(|(to, _)| *to == path).map_or("All messages", |(_, label)| label),
@@ -1663,6 +1838,8 @@ pub fn page(view: &View, endpoints: &[String], aegis: &Aegis, more: &More, just:
 				@if admin {
 					a.icon href=(SERVER[0].0) aria-label="Server settings" title="Server settings" aria-current=[SERVER.iter().any(|(path, _)| *path == view.path).then_some("page")] { (icon(SERVERS)) }
 				}
+				// The script shows it: without that there are none.
+				button.icon #keys type="button" hidden aria-label="Hotkeys" title="Hotkeys" { (icon(KEYS)) }
 				(logout(html! { (icon(LOGOUT)) span.vh { "Log out" } }))
 			}
 		}
@@ -1670,11 +1847,11 @@ pub fn page(view: &View, endpoints: &[String], aegis: &Aegis, more: &More, just:
 			(chat(view, a)) @if admin { (settings(a, view, endpoints, aegis, more, just)) }
 		} @else {
 			@match view.path.as_str() {
-				"/new" => (new_agent()),
+				"/new" => (new_agent(view, &more.page)),
 				"/people" => (people(view, just)),
 				"/aegis" => (connection(aegis, just)),
 				"/account" => (account_page(view, &more.page, just)),
-				path if ["/category", OVERVIEW, "/logins", "/git"].contains(&path) || beyond(path).is_some() => (more.page),
+				path if ["/category", "/template", "/install", OVERVIEW, "/logins", "/git", "/backup"].contains(&path) || beyond(path).is_some() => (more.page),
 				_ if is_site(view) => (site_page(view, aegis)),
 				_ => { main { header { (back()) h1 { "All messages" } (search(view)) } (conversation(view)) @if view.is_history() { (newest(view)) } } },
 			}
@@ -1725,7 +1902,15 @@ pub fn reads(a: &Agent, tools: &[serde_json::Value], reported: Option<&Reported>
 					Some(r) => {
 						p { "This is what the container says, last changed " (when(r.at, "ago")) ". Of a skill, it reads the description first, and the rest when it uses it." }
 						@if !r.left_out.is_empty() { p.error { "Too long, so cut or left out here: " (r.left_out.join(", ")) } }
-						@for f in &r.files { (text(&f.path, &f.text)) }
+						@for f in &r.files {
+							(fold(&f.path, html! { (f.text.chars().count()) " characters" }, false, html! {
+								// The script lets somebody choose between the two.
+								div.file data-file=(f.path) {
+									@if f.path.ends_with(".md") { div.text { (rich(front(&f.text).2)) } }
+									pre tabindex="0" { "\n" (f.text) }
+								}
+							}))
+						}
 						@if r.files.is_empty() { p { "It has no instructions there." } }
 					}
 				}
@@ -1887,7 +2072,52 @@ mod tests {
 		assert!(shown("", None).contains("&lt;i&gt;there") && shown("", None).contains("/agents/a/instructions"));
 		assert!(shown("", Some("mine")).contains("mine") && !shown("", Some("mine")).contains("there"));
 		assert!(!shown("", Some("")).contains("there"), "emptied on purpose");
-		assert!(shown("7", Some("mine")).contains("there") && !shown("7", Some("mine")).contains("<form"));
+		let linked = shown("7", Some("mine"));
+		assert!(linked.contains("data-file=\"/home/node/.claude/CLAUDE.md\"") && !linked.contains("<form") && !linked.contains("&lt;i&gt;there"), "only names: {linked}");
+	}
+
+	#[test]
+	fn a_skill_says_its_name_and_what_it_is_for() {
+		let (name, about, body) = front("---\nname: ship\ndescription: >-\n  Sends it\n  out: now\nmodel: x\n---\n# Ship\n");
+		assert_eq!((name.as_str(), about.as_str(), body), ("ship", "Sends it out: now", "# Ship\n"));
+		assert_eq!(front("---\ndescription: \"One line\"\n---").1, "One line");
+		for plain in ["# No start", "---\nname: never ends", ""] {
+			assert_eq!(front(plain), (String::new(), String::new(), plain));
+		}
+		for (path, kind) in [("/work/agents/CLAUDE.md", 0), ("/home/node/.claude/skills/ship/SKILL.md", 1), ("/home/node/.claude/skills/ship/more.md", 4), ("/work/memory/.claude/agents/x.md", 2), ("/home/node/.claude/projects/p/memory/MEMORY.md", 3), ("/work/x/.claude/rules/a.md", 0)] {
+			assert_eq!(kind_of(path), kind, "{path}");
+		}
+	}
+
+	#[test]
+	fn files_are_in_a_tree_of_what_counts_everywhere_and_in_one_repository() {
+		for (path, root, rest) in [
+			("/home/node/.claude/CLAUDE.md", "", ".claude/CLAUDE.md"), ("/work/acme/app/.claude/skills/x/SKILL.md", "acme/app", ".claude/skills/x/SKILL.md"), ("/work/acme/app/CLAUDE.md", "acme/app", "CLAUDE.md"),
+			("/work/project/AGENTS.md", "project", "AGENTS.md"), ("/work/CLAUDE.md", "/work", "CLAUDE.md"), ("/work/.claude/CLAUDE.md", "/work", ".claude/CLAUDE.md"), ("Added by the container", "", "Added by the container"),
+		] {
+			assert_eq!(place(path), (root, rest), "{path}");
+		}
+		let file = |path: &str, text: &str| crate::yard::File { path: path.into(), text: text.into() };
+		let there = Reported { files: vec![file("/home/node/.claude/skills/ship/SKILL.md", "---\nname: send\ndescription: a <b>\n---\n"), file("/work/app/.claude/skills/<i>/SKILL.md", "")], ..Reported::default() };
+		let page = files(&Agent { name: "a".into(), ..Agent::default() }, Some(&there)).into_string();
+		for part in ["Global", ">app<", ".claude/skills/<", ">send<", "title=\"a &lt;b&gt;\"", "&lt;i&gt;<", "class=\"k1\""] {
+			assert!(page.contains(part), "{part}: {page}");
+		}
+		assert!(!page.contains("SKILL.md<") && !page.contains("<i>") && !page.contains("Subagents"));
+	}
+
+	#[test]
+	fn what_agents_say_to_each_other_is_folded_and_what_a_person_gets_is_not() {
+		let said = |id: &str, from: &str, to: &str, answers: &str| Logged { id: id.into(), from: from.into(), to: to.into(), answers: answers.into(), text: format!("text-{id}"), ..Logged::default() };
+		let agent = Agent { name: "a".into(), ..Agent::default() };
+		let log = vec![said("5", "a", "", "b,user:ana"), said("4", "b", "a", ""), said("3", "a", "", "b"), said("2", "b", "a", ""), said("1", "operator", "a", "")];
+		let page = |agent: Option<Agent>, find: &str| thread(&View { agents: vec![Agent { name: "a".into(), ..Agent::default() }], agent, log: log.clone(), find: find.into(), ..View::default() }).into_string();
+		let folded = page(Some(agent.clone()), "");
+		let (before, rest) = folded.split_once("<details class=\"talk\"").unwrap();
+		let (inside, after) = rest.split_once("</details>").unwrap();
+		assert!(before.contains("text-1") && ["text-2", "text-3", "text-4", "3 messages with b"].iter().all(|t| inside.contains(t)) && after.contains("text-5"), "{folded}");
+		assert!(!inside.contains(" open>") && page(Some(agent), "text").contains("data-step=\"talk-2\" open"));
+		assert!(!page(None, "").contains("class=\"talk\""), "all messages are for seeing everything");
 	}
 
 	#[test]

@@ -37,6 +37,18 @@ so a todo starts nothing there. An agent that keeps waking itself or others is s
    It also chooses how to reach the relay, so run it again after the machine moved to another network.
 3. Its dot turns green on the page within seconds.
 
+### Several at once
+
+Fill in **How many** under **+**, or when you copy an agent. They get a number after their name. A copied category does the same for its whole team. ClankYard then shows **one command for all of them**; the same
+page is under **Install together** in a category, and under any install command when more agents wait for one.
+
+- The first agent installs in sight: it fetches the image and asks you to log in. Then the others come together, at most 8 at the same moment.
+- **One Claude login** counts for every agent on Claude Code in that command. It is the token from `claude setup-token`; it stays on that machine, and each of those agents can read it. They share that account and its limits.
+- A session, and an agent whose harness has no login saved on the relay, need a login of their own. They come last, one by one.
+- Each agent gets its own harness. `CLANKYARD_HARNESSES=codex,pi` in front adds those to all of them.
+- They share no folder. `CLANKYARD_SHARE=/some/project` in front shares that one with all of them: they then change the same files.
+- Did one fail? Run the same command again within an hour. It goes on with the ones that are missing.
+
 ## Choose its harness
 
 Under **Harness and model** in the agent's settings. You can switch between those in the agent's image. Another harness begins a new conversation; its
@@ -124,14 +136,14 @@ A red **!** is a problem that stops it; a plain **!** is a notice from Aegis. Ag
 under **Needs attention**, unless you put them in a category. A white dot means that an agent answered a person since you last opened it in this browser.
 
 **A category** is a name on agents. Drag an agent in that list onto another one, or onto **New category** at the bottom, which shows while you drag; without a mouse, use
-**Category** in the agent's settings. It stays when it has no agents, until you delete it. Every administrator sees the same ones; users see none. Point at an agent in the list for a button to its settings. Press the name of a category to change it for all its agents at once:
+**Category** in the agent's settings. It stays when it has no agents, until you delete it. Every administrator sees the same ones; users see none. Point at an agent in the list for a button to its settings. Drag a category by its name to another place in the list: the others make room while you hold it, and Esc puts it back. Or use **Move up** and **Move down** on its page; every administrator sees the same order. Press its name to change it for all its agents at once:
 
 - **Agents**: who is in it, and whether **everyone here can message each other**. That comes on top of what each agent may do by itself, and ends when it leaves.
 - **Repositories for everyone**: a click gives a repository to all of them, or takes it from all. "3 of 5" means that some have it. Their other repositories stay.
   Agents without a git key or a name for commits are skipped, and named there.
 - **Turn all on**, **Turn all off**, **Sync instructions**, a new name, or delete it. Its agents stay.
 
-Open an agent to read its messages and write to it. **Stop this work** appears under the messages while an agent works. The page
+Open an agent to read its messages and write to it. What it said to other agents, and they to it, is folded into **Agent conversation**; press that to read it. A reply that is also for a person stays in view. **All messages** folds nothing. **Stop this work** appears under the messages while an agent works. The page
 shows 50 messages; **Older messages** goes further back, and the magnifier searches the text. The relay keeps about 1000 messages of all
 agents together.
 
@@ -154,7 +166,12 @@ Drag the dot at the edge of a card to another card to let the two message each o
 Drag or scroll to look around, and hold Ctrl or pinch to zoom. With a mouse you can move the cards, and a whole frame by its name; that browser remembers it until you press
 **Tidy up**. Drop a card in the frame of a category to move the agent there, or outside every frame to take it out of its category. Machines with the same name share a frame.
 
-An agent's settings are beside its messages, or behind the button at the top right unless the window is wide:
+**Fold a group** in the list with the arrow before its name. It then says how many agents it has, with a dot when one works (amber), has a new reply (white) or needs attention (red). Your browser remembers it.
+
+**Hotkeys:** Ctrl+1 to Ctrl+9 open the first agent of that group in the list, counted from the top. Tab opens the next agent in the same group and Shift+Tab the one before, from the message box or when nothing is selected. Space opens the next agent with a new reply, and after those the ones that need attention; once there is text in the box it only types. Press Esc first to use
+Tab and Space as usual on that page. The keyboard icon at the bottom of the list shows them all, and there you change them or switch them off, for that browser. Some browsers keep Ctrl with a number for their own tabs: then choose other keys.
+
+An agent's settings are beside its messages, or behind the button at the top right unless the window is wide. Drag the line beside them to make them wider or narrower, and double-click it to go back. Press the title of a box to fold it, and drag it by its title, or press Alt with the up and down arrows, to move it. That browser remembers all of this, for every agent:
 
 | | |
 |---|---|
@@ -164,15 +181,16 @@ An agent's settings are beside its messages, or behind the button at the top rig
 | **Make it an orchestrator** | Lets this agent manage the others: see [below](#an-agent-that-manages-the-others) |
 | **People and agents** | Which agents it may start messages to, and which users may use it. Without any agents it does the work, but cannot send. |
 | **Harness and model** | What it runs on, see [above](#choose-its-harness), and which model. Counts from its next message; another model goes on in the same conversation. A container from before 2026-12-29 needs its install command again for this. **Start fresh after 12 quiet hours** begins a new conversation with the next message, which saves reading the old one again; its files and memory stay. A session has neither: choose the model in the Claude app. |
-| **Instructions** | What it always reads first: see below |
+| **Instructions and skills** | What it always reads first, and every file it reads: see below |
 | **Git** | Its repositories, its name on commits and its SSH key: see below |
 | **MCP servers** | Which ones it may start: see below |
 | **Aegis** | Its role and teams, and its account or key: see below |
 | **Machine** | The Claude account it is signed in with, the machine and folder it runs on, its address, and a new install command for another machine |
 | **Reset or delete** | Forget the conversation (not for sessions), delete waiting messages, delete the agent |
 
-**What this agent reads**, under **Instructions**, shows administrators everything it reads there: ClankYard's rules, the tools, and the
-instructions, skills, subagents and memory in the container, also those of its repositories. The container reports its files within a minute
+**Instructions and skills** shows the instructions, skills, subagents and memory in the container as a tree. **Global** counts in every repository; below it is each repository with files of its own. Press a file to read it under the tree,
+as **Preview** or as the **Markdown** itself, with long lines wrapped or not. The search looks in names and texts. You write the global instructions here, unless Aegis does; those of a repository are changed in that repository.
+**Everything this agent reads** opens a page that also has ClankYard's rules and the tools. Only administrators see these. The container reports its files within a minute
 after a change. Not shown: the harness's own instructions, a `CLAUDE.md` deeper in a repository, and files brought in with `@`.
 
 A checkmark means it is set. Red at **Aegis** means that the connection fails, or that it no longer accepts the key: the key was
@@ -256,6 +274,24 @@ Linking is also the consent for Aegis to write its files in that container: the 
 Instructions, skills and agents from Aegis are used, and its MCP servers once you switch them on: see below. Its permission rules and hooks are
 not: the container's own rules win.
 
+## Copy an agent, or keep it as a template
+
+**Copy or save as template**, at the top of an agent's settings or of a category's, shows what a copy gets. From there:
+
+- **Create** makes the copies right away, under the names you choose. A category becomes a new one, with new agents that message each other as the old ones do.
+- **Save as template** keeps the setup as it is now. It is then under **+**, below the form for a new agent. Later changes to the agent do not change the template.
+
+**What goes with it:** kind, harness, model, description, instructions, repositories, which MCP servers are on, whom it may message, and whether it is an orchestrator.
+Its own git key and keys for MCP servers go along too, so the copy uses the same ones. A template keeps them until you delete it, also when you replace the key of the agent.
+
+**What does not:** who it is shared with, its messages and conversation, its Claude login, and a shared folder. Nobody who may message the old agent may message the new one, except the others in the same copy.
+An agent with a role in Aegis gets a new account there with that role and those teams, which can read. Give it **Can edit** yourself.
+
+**To take it to another ClankYard**, press **Download** on that page. Open the file there, under **Server settings**, **Backup**: it becomes a template. With a passphrase the keys go along, and the file is encrypted.
+Without one they stay out, so you can share the file, but anybody can read the instructions in it. Agents outside the copy are left out of **Can message**, and a role in Aegis must exist there too.
+
+The new agents then need [one command](#several-at-once) on the machine that will hold them. If one cannot be made, none of them are.
+
 ## An agent that manages the others
 
 **Make it an orchestrator**, in an agent's settings, lets it message every agent and gives it tools to read and change the description, category, instructions, model and
@@ -264,7 +300,26 @@ not: the container's own rules win.
 It also gives them git repositories and takes those away, out of the ones that Aegis lists or that some agent already has. A new address you add yourself, once, for any agent. And it switches their MCP servers on and off.
 Two things follow from that. An agent on the shared key gets that key with its first repository. And a repository's own MCP server runs whatever somebody pushes there.
 
-It cannot change itself, make or delete agents, or reach keys, logins, users and install commands. Instructions that Aegis writes, it cannot change either.
+### Teams from a template
+
+It can also start a whole team from a [template](#copy-an-agent-or-keep-it-as-a-template), on agents that you already installed. Two things you decide first:
+
+- **Which agents are free.** Switch on **Available for other work** in an agent's settings, or press **Make all available** on a category's page. Only those are used, and only while they are online and idle.
+- **Which templates it may use.** Open the template and press **Let orchestrators use it**.
+
+Then ask it: "start the web team for the new shop". The agents keep their own names, and get the description, instructions, keys, repositories, MCP servers and role of the template. It tells you who became whom.
+An agent gets a part only if its container has that harness, with a login for it. If there are too few, nothing changes.
+An orchestrator in the template becomes an ordinary agent, and a template with a session you can only use yourself.
+
+**What they had before is replaced**: instructions, keys, repositories, waiting messages and todos, who it is shared with, and the account in Aegis that ClankYard made. They start a new conversation without the old memory.
+Clones with work that is not pushed, loose files, old conversations and memory are not deleted. They are set aside in the container, in `/work/.earlier` and `~/.earlier`. A shared folder and the logins stay as they are.
+
+When the work is done, it releases the team and the agents are free again. You can do both yourself: **Use free agents** on the template's page, and **Release the team** on the category's.
+To keep an agent as it is now, switch **Available for other work** off.
+
+### What it cannot do
+
+It cannot change itself, make or delete agents, or see keys, logins, users and install commands. A template that you let it use does give its keys to the agents it is put on. Instructions that Aegis writes, it cannot change either.
 Whoever may message an orchestrator can ask it for all this, so choose with care whom you share it with and which agents may message it. The relay's log says what it changed.
 A session gets the tools after **Sync instructions**.
 
@@ -333,9 +388,10 @@ a session in its next conversation. The agent uses all tools of a server without
 - The image has Node, so `npx` works, and `aegis-mcp`. There is no `uvx` and no Docker.
 - Servers that were added on this page before 2026-12-28 keep running, and can be removed there.
 
-**Access to Aegis** lets an agent with an account of its own read or change what Aegis gives to people and agents: choose **Can read** or **Can edit**. With the second,
+**Access to Aegis** lets an agent with an account of its own read or change what Aegis gives to people and agents. A new account starts with **Can read**; one from before 2027-01-01 has none until you give it. With **Can edit**,
 whoever may message this agent can have it change everybody's instructions. It lasts 90 days, or less when the relay's own token ends before that. The page shows the date; replace
 it there in time. **End access** also ends it in Aegis.
+A level that somebody changes in Aegis itself shows here when you open the agent or press **Sync instructions**.
 
 ## Update
 
@@ -360,6 +416,25 @@ The [README](../README.md#set-up-the-relay) says how to set it up.
 **From before 2026-12-30?** Run `./openbao/one-version.sh` once, with the recovery key. OpenBao then stops keeping replaced keys, and drops those it has.
 
 Keep a copy of `openbao` and one of `secrets/unseal-key` in different places: whoever has both can read every key.
+
+### In one file
+
+**Server settings**, **Backup**, **Download everything** makes one encrypted file of the whole relay: agents, messages, settings, users, templates, logins and keys. Keep the passphrase somewhere else: without it nobody can open the file.
+Not in it: `.env`, with the administrators and `GIT_HOSTS`, and what is in the agents' containers. Those stay on their machines.
+
+**To move to another server**, without installing any agent again:
+
+1. Set up the new relay with `./setup.sh` and the same domain. Copy `GIT_HOSTS` and `CLIENT_IMAGE` from the old `.env`, if you use them. Add no agents.
+2. On the old one, download everything. Then stop it at once with `docker compose stop`: what happens there later is not in the file, and two relays must not run the same agents.
+3. Let the domain lead to the new server.
+4. Open the file there, under **Server settings**, **Backup**. The relay starts again with the keys of the old one.
+
+Agents look the address up again after 5 minutes without the relay, and go on with the messages that waited. A session does not do that by itself: restart its container.
+With another domain, or when the address is an IP address that changed, each agent needs a new install command.
+
+A whole relay can only be opened on one without agents and templates, with the same version of ClankYard or a newer one.
+
+### The volumes
 
 **A backup** of both volumes, in the folder above this one. The relay is off for a moment, and agents connect again by themselves:
 

@@ -11,7 +11,26 @@ use crate::{
 const VERSIONS: [&str; 5] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
 
 /// Only an orchestrator gets these. None of them reaches a key, a login, a user or an install command, makes or deletes an agent, or gives a repository that is new here.
-const LEADS: [&str; 4] = ["read_agent", "edit_agent", "start_fresh", "stop_agent"];
+const LEADS: [&str; 7] = ["read_agent", "edit_agent", "start_fresh", "stop_agent", TEAMS[0], TEAMS[1], TEAMS[2]];
+/// These take more than the yard, so `templates.rs` does them.
+const TEAMS: [&str; 3] = ["list_templates", "use_template", "release_team"];
+
+/// The tool and what it is given, when it is one of those.
+pub fn team_call(request: &Value) -> Option<(String, Value)> {
+	let call = &request["params"];
+	let tool = call["name"].as_str().filter(|t| request["method"] == "tools/call" && TEAMS.contains(t))?;
+	Some((tool.into(), call["arguments"].clone()))
+}
+/// Refuses a tool that this agent may not use now.
+pub fn check_may(me: &Agent, tool: &str) -> Result<()> {
+	if me.off {
+		refuse!("An administrator turned you off. Stop here.");
+	}
+	if LEADS.contains(&tool) && !me.orchestrator {
+		refuse!("Only an orchestrator can do that. An administrator can make you one.");
+	}
+	Ok(())
+}
 
 /// Only these look at the repositories that Aegis has, so nothing else waits for it.
 pub fn needs_aegis(request: &Value) -> bool {
@@ -73,6 +92,14 @@ pub fn tools(me: &Agent) -> Value {
 			),
 			tool("start_fresh", "Let another agent forget its conversation: its next turn begins a new one. Its files, memory and settings stay, and a turn that runs now goes on.", name.clone(), &["name"]),
 			tool("stop_agent", "Stop what another agent is doing now. The messages it is working on are dropped.", name, &["name"]),
+			tool("list_templates", "The teams and agents that an administrator prepared for you, the agents that are free to become one, and the teams that run now.", json!({}), &[]),
+			tool(
+				"use_template",
+				"Turn free agents into the team of a template: each gets the description, instructions, model, repositories, MCP servers and role of one agent in it, and starts clean. They keep their own names, and the answer says who is who. Use it when a person asks for such a team, or for work that it is made for. Then send each of them its task.",
+				json!({ "template": { "type": "string" }, "category": { "type": "string", "maxLength": 40, "description": "A new name for this team" } }),
+				&["template", "category"]
+			),
+			tool("release_team", "End a team that was made from a template: its agents lose its setup and keys, and are free again. Have them push their work and report first. Clones with work that is not pushed are set aside in the container, where the next team does not look.", json!({ "category": { "type": "string" } }), &["category"]),
 		]);
 	}
 	all
@@ -170,14 +197,9 @@ async fn edit(yard: &Yard, aegis: &Aegis, hosts: &[String], me: &Agent, name: &s
 	}
 }
 
-async fn use_tool(yard: &Yard, aegis: &Aegis, hosts: &[String], name: &str, tool: &str, args: &Value) -> Result<String> {
+async fn use_tool(yard: &Yard, aegis: &Aegis, hosts: &[String], name: &str, tool: &str, args: &Value, team: Option<Result<String>>) -> Result<String> {
 	let me = yard.get(name).await?;
-	if me.off {
-		refuse!("An administrator turned you off. Stop here.");
-	}
-	if LEADS.contains(&tool) && !me.orchestrator {
-		refuse!("Only an orchestrator can do that. An administrator can make you one.");
-	}
+	check_may(&me, tool)?;
 	let text = |key: &str| args[key].as_str().ok_or_else(|| Refused(format!("`{key}` is missing, or is not text.")));
 	match tool {
 		"list_agents" => {
@@ -292,12 +314,13 @@ async fn use_tool(yard: &Yard, aegis: &Aegis, hosts: &[String], name: &str, tool
 			yard.set(name, &[("status", status), ("task", if status == "busy" { task } else { "" })]).await?;
 			Ok("Noted.".into())
 		}
-		_ => refuse!("There is no tool named {tool}."),
+		_ => team.unwrap_or_else(|| Err(Refused(format!("There is no tool named {tool}.")).into())),
 	}
 }
 
 /// The answer to one JSON-RPC message, or None for a notification.
-pub async fn answer(yard: &Yard, aegis: &Aegis, hosts: &[String], name: &str, request: &Value) -> Result<Option<Value>> {
+/// `team` is what came of a `team_call`.
+pub async fn answer(yard: &Yard, aegis: &Aegis, hosts: &[String], name: &str, request: &Value, team: Option<Result<String>>) -> Result<Option<Value>> {
 	let Some(id) = request.get("id") else { return Ok(None) };
 	let params = &request["params"];
 	let result = match request["method"].as_str().unwrap_or_default() {
@@ -318,7 +341,7 @@ pub async fn answer(yard: &Yard, aegis: &Aegis, hosts: &[String], name: &str, re
 			let tool = params["name"].as_str().unwrap_or_default();
 			let said = |text: String, failed: bool| json!({ "content": [{ "type": "text", "text": text }], "isError": failed });
 			let args = &params["arguments"];
-			let answer = use_tool(yard, aegis, hosts, name, tool, args).await.map(|text| said(text, false));
+			let answer = use_tool(yard, aegis, hosts, name, tool, args, team).await.map(|text| said(text, false));
 			match answer {
 				Ok(answer) => answer,
 				Err(e) if e.is::<Refused>() => said(e.to_string(), true),

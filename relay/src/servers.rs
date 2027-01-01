@@ -21,7 +21,7 @@ use crate::{
 #[derive(Default, Serialize, Deserialize)]
 struct Servers(BTreeMap<String, Server>);
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Server {
 	/// A web address, or a command for a shell.
 	run: String,
@@ -44,7 +44,7 @@ impl Server {
 
 const MAX_KEYS: usize = 50;
 /// The name and value of a key for MCP files, or why not.
-fn key(name: &str, value: &str) -> Result<(String, String)> {
+pub fn key(name: &str, value: &str) -> Result<(String, String)> {
 	let (name, value) = (name.trim(), value.trim());
 	if name.len() > 64 || name.starts_with(|c: char| c.is_ascii_digit()) || name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
 		refuse!("The name of a key has only letters, digits and _, such as GITHUB_TOKEN.");
@@ -59,7 +59,7 @@ async fn secrets(agent: &str) -> Result<bao::AgentSecrets> {
 	Ok(bao::get(&format!("agents/{agent}")).await?.unwrap_or_default())
 }
 
-fn path(agent: &str) -> String {
+pub fn path(agent: &str) -> String {
 	format!("servers/{agent}")
 }
 async fn load(agent: &str) -> Result<Servers> {
@@ -89,10 +89,7 @@ pub async fn act(yard: &Yard, name: &str, action: &str, form: &Form) -> Result<b
 			};
 			let level = form.get("level");
 			let made = aegis::new_token(&aegis, id, level).await?;
-			let mut servers = load(name).await?;
-			let keys = [("AEGIS_SERVER".into(), aegis.server), ("AEGIS_TOKEN".into(), made.token)].into();
-			servers.0.insert("aegis".into(), Server { run: "aegis-mcp".into(), keys, token: Some((level.into(), made.token_expires_at)) });
-			bao::put(&path(name), &servers).await?;
+			give_access(yard, name, &aegis.server, level, made).await?;
 		}
 		"mcp-remove" => {
 			let mut servers = load(name).await?;
@@ -104,6 +101,9 @@ pub async fn act(yard: &Yard, name: &str, action: &str, form: &Form) -> Result<b
 				aegis::end_token(&aegis, id).await?;
 			}
 			bao::put(&path(name), &servers).await?;
+			if form.get("name") == "aegis" {
+				yard.set(name, &[("accessLevel", "")]).await?;
+			}
 		}
 		"mcp-key" => {
 			let (key, value) = key(form.get("name"), form.get("value"))?;
@@ -125,6 +125,26 @@ pub async fn act(yard: &Yard, name: &str, action: &str, form: &Form) -> Result<b
 	}
 	switch(yard, name, &agent.mcp_on).await?;
 	Ok(true)
+}
+/// Keeps a new token for Aegis. `switch` makes the container fetch it.
+pub async fn give_access(yard: &Yard, name: &str, server: &str, level: &str, made: aegis::NewToken) -> Result<()> {
+	let mut servers = load(name).await?;
+	let keys = [("AEGIS_SERVER".into(), server.into()), ("AEGIS_TOKEN".into(), made.token)].into();
+	servers.0.insert("aegis".into(), Server { run: "aegis-mcp".into(), keys, token: Some((level.into(), made.token_expires_at)) });
+	bao::put(&path(name), &servers).await?;
+	yard.set(name, &[("accessLevel", level)]).await
+}
+/// Asks Aegis what this agent may do there now, for the page.
+pub async fn look(yard: &Yard, name: &str) -> Result<()> {
+	let access = async || anyhow::Ok(load(name).await?.0.remove("aegis").filter(|s| s.token.is_some()).map(|s| s.keys));
+	let Some(keys) = access().await? else { return Ok(()) };
+	let (Some(server), Some(token)) = (keys.get("AEGIS_SERVER"), keys.get("AEGIS_TOKEN")) else { return Ok(()) };
+	let level = aegis::level(server, token).await?;
+	// Not about a token that was replaced or ended meanwhile.
+	if access().await?.as_ref() == Some(&keys) && yard.get(name).await?.access_level != level {
+		yard.set(name, &[("accessLevel", &level)]).await?;
+	}
+	Ok(())
 }
 /// Exactly these of the delivered servers may run. Any other number makes the container fetch the list again.
 pub async fn switch(yard: &Yard, name: &str, on: &[String]) -> Result<()> {
@@ -164,7 +184,24 @@ pub fn states(agent: &Agent) -> Html {
 }
 
 fn may(level: &str) -> &str {
-	if level == "editor" { "Can edit" } else { "Can read" }
+	match level {
+		"editor" | "administrator" => "Can edit",
+		"reader" => "Reader in Aegis",
+		_ => "Can read",
+	}
+}
+/// What Aegis said last, or nothing before that.
+pub fn access_now(agent: &Agent) -> Html {
+	html! { @if !agent.access_level.is_empty() { (access_value(agent, &agent.access_level)) } }
+}
+fn access_value(agent: &Agent, level: &str) -> Html {
+	live_part("access", &agent.name, html! {
+		@match level {
+			"" | "none" => "None",
+			aegis::ENDED => span.error { "Ended in Aegis" },
+			level => (tag(TEAM, may(level))),
+		}
+	})
 }
 
 fn remove(agent: &Agent, name: &str, label: &str, confirm: String) -> Html {
@@ -242,10 +279,15 @@ fn access(agent: &Agent, servers: &Servers, aegis: &Aegis, just: &str) -> Html {
 	let access = servers.0.get("aegis").and_then(|s| s.token.as_ref());
 	html! {
 		@if own || access.is_some() {
-			(fold("Access to Aegis", html! { @match access { Some((level, _)) => (tag(TEAM, may(level))), None => "None" } }, just == "mcp-aegis", html! {
+			@let level = match access {
+				Some((given, _)) if agent.access_level.is_empty() => given,
+				Some(_) => &agent.access_level,
+				None => "",
+			};
+			(fold("Access to Aegis", access_value(agent, level), just == "mcp-aegis", html! {
 				@if let Some((_, ends)) = access { p { "Until " b { (ends.split('T').next().unwrap_or_default()) } ". " (state(agent, "aegis", true)) } }
 				form method="post" action=(on_agent(agent, "mcp-aegis")) {
-					fieldset { legend { "What it may do in Aegis" } (choice("level", &["collaborator", "editor"], access.map_or("collaborator", |(level, _)| level), TEAM, may)) }
+					fieldset { legend { "What it may do in Aegis" } (choice("level", &["collaborator", "editor"], if may(level) == "Can edit" { "editor" } else { aegis::READS }, TEAM, may)) }
 					p { "With " b { "Can edit" } ", whoever may message this agent can have it change everybody's instructions. Aegis records what it does under its own name. Access lasts 90 days at most." }
 					button { @if access.is_some() { "Replace access" } @else { "Give access" } }
 				}
@@ -313,8 +355,18 @@ mod tests {
 		let own = page(&agent, Servers::default());
 		assert!(own.contains("value=\"collaborator\" required checked") && own.contains("value=\"editor\"") && own.contains("Give access"));
 		let given = Server { token: Some(("editor".into(), "2027-03-28T10:00:00Z".into())), ..server("aegis-mcp", "AEGIS_TOKEN", "aegt_s3cret") };
-		let has = page(&agent, Servers([("aegis".to_string(), given)].into()));
+		let given = || Servers([("aegis".to_string(), given.clone())].into());
+		let has = page(&agent, given());
 		assert!(has.contains("value=\"editor\" required checked") && has.contains("2027-03-28") && has.contains("End access") && !has.contains("s3cret"));
+		// Changed in Aegis itself.
+		for (now, shown) in [("reader", "Reader in Aegis"), ("none", "None"), (aegis::ENDED, "Ended in Aegis")] {
+			agent.access_level = now.into();
+			let has = page(&agent, given());
+			assert!(has.contains(shown) && has.contains("value=\"collaborator\" required checked"), "{now}");
+			assert!(has.contains(&access_now(&agent).into_string()), "an open page shows it too");
+		}
+		agent.access_level.clear();
+		assert!(access_now(&agent).into_string().is_empty());
 		agent.aegis_own.clear();
 		assert!(!page(&agent, Servers::default()).contains("Access to Aegis"));
 	}
