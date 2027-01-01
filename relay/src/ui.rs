@@ -592,6 +592,7 @@ fn thread(view: &View) -> Html {
 						}
 						pre { (command) }
 						button.solid type="button" data-copy=(command) { (copy_label("Copy command")) }
+						@if view.agents.iter().filter(|a| a.is_new()).count() > 1 { p { "Others to install on the same machine? " a href="/install" { "One command for all of them" } } }
 						p.waiting { "This page shows it when the machine answers." }
 					}
 				}
@@ -738,7 +739,7 @@ fn newest(view: &View) -> Html {
 pub fn copy_button(text: &str, label: &str) -> Html {
 	html! { button.copy type="button" data-copy=(text) aria-label=(label) title=(label) { (icon(COPY)) span.ok { (icon(CHECK)) } } }
 }
-fn copy_label(label: &str) -> Html {
+pub fn copy_label(label: &str) -> Html {
 	html! { span { (label) } span.ok aria-hidden="true" { "Copied" } }
 }
 
@@ -869,6 +870,9 @@ pub fn category(view: &View, aegis: &Aegis, hosts: &[String], just: &str) -> any
 					@if on < count { (button("on", "", None, html! { (icon(POWER)) "Turn all on" })) }
 					@if on > 0 { (button("off", "", Some(format!("Turn all agents in {name} off? What they are doing stops now. Those messages and new ones wait until you turn them on.")), html! { (icon(POWER)) "Turn all off" })) }
 					@if synced > 0 { (button("sync", "", Some(format!("Sync the instructions of {synced} agents? They go one after another, 15 seconds apart. Sessions restart.")), html! { (icon(SYNC)) "Sync instructions" })) }
+					@if count > 0 { a.button href=(crate::templates::path_of("category", name)) { (icon(COPY)) "Copy or save as template" } }
+					@let new: Vec<_> = members.iter().filter(|a| a.is_new()).map(|a| &a.name).collect();
+					@if !new.is_empty() { a.button href=(crate::start::swarm_path(new.iter().copied())) { (icon(SERVERS)) "Install " (new.len()) " together" } }
 				}
 				@if count > 0 { p { (on) " of " (count) " on" (did(just, "sync", "Sync asked")) } }
 			}
@@ -1036,10 +1040,10 @@ fn account_form(a: &Agent, catalog: &Catalog, role: &str, teams: &[String]) -> H
 }
 
 /// The user of its key, unless Aegis no longer takes that key: somebody can delete the user or make a new key there.
-fn key_owner<'a>(a: &Agent, catalog: &'a Catalog) -> Option<&'a crate::aegis::User> {
+pub fn key_owner<'a>(a: &Agent, catalog: &'a Catalog) -> Option<&'a crate::aegis::User> {
 	catalog.users.iter().find(|u| u.id.to_string() == a.aegis_user && (a.aegis_key_id.is_empty() || u.api_key_id.as_deref() == Some(&a.aegis_key_id)))
 }
-fn scopes(user: &crate::aegis::User, kind: &str) -> Vec<String> {
+pub fn scopes(user: &crate::aegis::User, kind: &str) -> Vec<String> {
 	user.scopes.iter().filter(|s| s.r#type == kind).map(|s| s.value.clone()).collect()
 }
 fn aegis_value(a: &Agent, aegis: &Aegis) -> Html {
@@ -1419,6 +1423,7 @@ fn settings(a: &Agent, view: &View, endpoints: &[String], aegis: &Aegis, more: &
 				div.acts {
 					@if a.off { (post(a, "on", "solid", None, html! { (icon(POWER)) "Turn on" })) } @else { (post(a, "off", "", turn_off(a), html! { (icon(POWER)) "Turn off" })) }
 					@if !a.aegis_user.is_empty() || a.session { (post(a, "reload", "", sync_question(a), html! { (icon(SYNC)) "Sync instructions" })) }
+					a.button href=(crate::templates::path_of("agent", name)) { (icon(COPY)) "Copy or save as template" }
 				}
 				@if a.orchestrator {
 				p { b { "Orchestrator. " } "It can message every agent, and change their descriptions, categories, instructions, models, repositories, MCP servers and who they message. It can also turn them off and on, and start them fresh." }
@@ -1484,16 +1489,25 @@ fn settings(a: &Agent, view: &View, endpoints: &[String], aegis: &Aegis, more: &
 fn back() -> Html {
 	html! { a.icon.back href="/" aria-label="Back to the list" { (icon(BACK)) } }
 }
-fn titled(title: &str, inner: Html) -> Html {
+pub fn titled(title: &str, inner: Html) -> Html {
 	html! { main { header { (back()) h1 { (title) } } (inner) } }
 }
 
-fn new_agent() -> Html {
+/// Of one setup at once.
+pub const MANY: usize = 50;
+pub fn how_many() -> Html {
+	html! { label { "How many" input type="number" name="many" value="1" min="1" max=(MANY) inputmode="numeric" aria-describedby="many-help"; } p #many-help { "More than one get a number after their name, and one install command together" } }
+}
+fn new_agent(view: &View, templates: &Html) -> Html {
 	titled("New agent", html! {
-		form.page method="post" action="/agents" {
+		div.page {
+			form method="post" action="/agents" {
 			label { "Name"
 				input name="name" required pattern="[a-z][a-z0-9\\-]{0,30}" autocapitalize="none" autocomplete="off" spellcheck="false" aria-describedby="name-help"; }
 			p #name-help { "Small letters, digits and dashes, for example builder" }
+				(how_many())
+				label { "Category" input name="into" maxlength="40" list="categories" autocomplete="off" placeholder="None"; }
+				datalist #categories { @for c in &view.categories { option value=(c) {} } }
 			fieldset.kinds {
 				legend { "Kind" }
 				@for (value, (title, about)) in [("", AGENT), ("remote", SESSION)] {
@@ -1501,6 +1515,8 @@ fn new_agent() -> Html {
 				}
 			}
 			button.solid { "Create agent" }
+			}
+			(templates)
 		}
 	})
 }
@@ -1789,6 +1805,8 @@ pub fn page(view: &View, endpoints: &[String], aegis: &Aegis, more: &More, just:
 		(_, "/account") => "Your account",
 		(_, SITE | MACHINES) => "Construction Site",
 		(_, "/category") => "Category",
+		(_, "/template") => "Template",
+		(_, "/install") => "Install together",
 		(_, path) if beyond(path) == Some(READS) => "What it reads",
 		(_, path) if beyond(path) == Some(STEPS) => "What it did",
 		(_, path) => SERVER.iter().find(|(to, _)| *to == path).map_or("All messages", |(_, label)| label),
@@ -1818,11 +1836,11 @@ pub fn page(view: &View, endpoints: &[String], aegis: &Aegis, more: &More, just:
 			(chat(view, a)) @if admin { (settings(a, view, endpoints, aegis, more, just)) }
 		} @else {
 			@match view.path.as_str() {
-				"/new" => (new_agent()),
+				"/new" => (new_agent(view, &more.page)),
 				"/people" => (people(view, just)),
 				"/aegis" => (connection(aegis, just)),
 				"/account" => (account_page(view, &more.page, just)),
-				path if ["/category", OVERVIEW, "/logins", "/git"].contains(&path) || beyond(path).is_some() => (more.page),
+				path if ["/category", "/template", "/install", OVERVIEW, "/logins", "/git"].contains(&path) || beyond(path).is_some() => (more.page),
 				_ if is_site(view) => (site_page(view, aegis)),
 				_ => { main { header { (back()) h1 { "All messages" } (search(view)) } (conversation(view)) @if view.is_history() { (newest(view)) } } },
 			}

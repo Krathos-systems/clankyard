@@ -249,6 +249,13 @@ fn code_key(name: &str) -> String {
 fn started_key(name: &str) -> String {
 	format!("started:{name}")
 }
+/// The agents of one command for several. First those that it was made for, then those that it is installing.
+fn swarm_key(code: &str) -> String {
+	format!("swarm:{}", auth::digest(code))
+}
+fn swarming_key(code: &str) -> String {
+	format!("swarming:{}", auth::digest(code))
+}
 fn same(want: Option<String>, code: &str) -> bool {
 	want.is_some_and(|want| !want.is_empty() && want.as_bytes().ct_eq(code.as_bytes()).into())
 }
@@ -467,6 +474,10 @@ pub struct Agent {
 }
 
 impl Agent {
+	/// No machine has it yet.
+	pub fn is_new(&self) -> bool {
+		!self.own_key && self.last_seen == 0
+	}
 	/// Everybody it may message, by name.
 	pub fn reach(&self) -> Vec<String> {
 		let chosen = self.peers.iter().filter(|_| self.talks);
@@ -622,21 +633,26 @@ impl Yard {
 		self.0.clone()
 	}
 
-	/// `kind` is "remote" for a session, or "".
-	pub async fn create(&self, name: &str, public_key: &str, kind: &str) -> Result<Agent> {
-		if !["", "remote"].contains(&kind) {
-			refuse!("Choose an agent or a session.");
-		}
+	/// Refuses a name that a new agent cannot have.
+	pub async fn check_new(&self, name: &str) -> Result<()> {
 		let good = name.len() <= 31
 			&& name.starts_with(|c: char| c.is_ascii_lowercase())
 			&& name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
 		if !good || ["operator", "administrator"].contains(&name) {
 			refuse!("A name is 1 to 31 characters: small letters, digits and dashes, starting with a letter. `operator` and `administrator` are taken.");
 		}
-		let mut db = self.db();
-		if db.sismember("agents", name).await? {
+		if self.db().sismember("agents", name).await? {
 			refuse!("{name} already exists.");
 		}
+		Ok(())
+	}
+	/// `kind` is "remote" for a session, or "".
+	pub async fn create(&self, name: &str, public_key: &str, kind: &str) -> Result<Agent> {
+		if !["", "remote"].contains(&kind) {
+			refuse!("Choose an agent or a session.");
+		}
+		self.check_new(name).await?;
+		let mut db = self.db();
 		self.forget_name(name).await?;
 		let newest: Vec<(String, HashMap<String, String>)> = redis::cmd("XREVRANGE").arg("log").arg("+").arg("-").arg("COUNT").arg(1).query_async(&mut db).await?;
 		let born = newest.first().map_or("", |(id, _)| id);
@@ -674,7 +690,7 @@ impl Yard {
 			}
 			self.db().hdel::<_, _, ()>(agent_key(&other), format!("{SENT}{name}")).await?;
 		}
-		Ok(())
+		crate::templates::forget_name(self, name).await
 	}
 
 	async fn make_inbox(&self, name: &str) -> Result<()> {
@@ -970,6 +986,51 @@ impl Yard {
 		}
 		redis::pipe().atomic().set_ex(started_key(name), code, STARTED_S).del(code_key(name)).query_async::<()>(&mut self.db()).await?;
 		Ok(true)
+	}
+
+	/// The code of one command that installs all of these. Only agents that no machine has: for one that has, the command would take it over.
+	pub async fn invite_all(&self, names: &[String]) -> Result<String> {
+		let mut agents = vec![];
+		for name in names {
+			let agent = self.get(name).await?;
+			if !agent.is_new() {
+				refuse!("{name} is installed already.");
+			}
+			// Somebody else can get that name within the hour. Each new agent has another key.
+			agents.push((agent.name, agent.public_key));
+		}
+		let mut code = [0; 24];
+		getrandom::fill(&mut code)?;
+		let code = URL_SAFE_NO_PAD.encode(code);
+		self.db().set_ex::<_, _, ()>(swarm_key(&code), serde_json::to_string(&agents)?, CODE_S).await?;
+		Ok(code)
+	}
+	/// Somebody runs that command: who is still to be installed with it. From here each of them takes this code as its own, for as long as an install takes.
+	pub async fn start_all(&self, code: &str) -> Result<Vec<Agent>> {
+		let mut db = self.db();
+		let first: Option<String> = db.get_del(swarm_key(code)).await?;
+		if let Some(first) = first {
+			let mut names = vec![];
+			for (name, key) in serde_json::from_str::<Vec<(String, String)>>(&first)? {
+				if !self.get(&name).await.is_ok_and(|a| a.is_new() && a.public_key == key) {
+					continue;
+				}
+				// Not when another command is installing it.
+				let once = redis::SetOptions::default().conditional_set(redis::ExistenceCheck::NX).with_expiration(redis::SetExpiry::EX(STARTED_S));
+				db.set_options::<_, _, ()>(started_key(&name), code, once).await?;
+				db.del::<_, ()>(code_key(&name)).await?;
+				names.push(name);
+			}
+			db.set_ex::<_, _, ()>(swarming_key(code), serde_json::to_string(&names)?, STARTED_S).await?;
+		}
+		let names: Option<String> = db.get(swarming_key(code)).await?;
+		let mut left = vec![];
+		for name in names.map(|n| serde_json::from_str::<Vec<String>>(&n)).transpose()?.unwrap_or_default() {
+			if self.invited(&name, code).await? {
+				left.push(self.get(&name).await?);
+			}
+		}
+		Ok(left)
 	}
 
 	/// Whether this is the code of an install that was started and is not finished.
@@ -1846,7 +1907,7 @@ fn check_text(text: &str) -> Result<()> {
 	Ok(())
 }
 
-fn one_line(text: &str) -> String {
+pub fn one_line(text: &str) -> String {
 	text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 fn category_name(name: &str) -> Result<String> {

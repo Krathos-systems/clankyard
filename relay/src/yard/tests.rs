@@ -1254,3 +1254,43 @@ async fn a_claude_login_gets_its_code_from_the_page_and_only_claudes_address_is_
 	yard.set_harness("a", "codex", "").await.unwrap();
 	assert!(yard.get("a").await.unwrap().sign_in.is_empty(), "it was for Claude");
 }
+
+#[tokio::test]
+async fn a_template_does_not_let_copies_message_who_gets_an_old_name() {
+	let (yard, _alone) = setup().await;
+	let template = |peers: &[&str]| json!({ "agents": [{ "name": "lead", "peers": peers }, { "name": "worker" }] }).to_string();
+	let _: () = yard.db().hset("templates", "Team", template(&["worker", "b"])).await.unwrap();
+	yard.remove("b").await.unwrap();
+	for name in ["b", "worker"] {
+		yard.create(name, name, "").await.unwrap();
+	}
+	let kept: String = yard.db().hget("templates", "Team").await.unwrap();
+	// The worker is the template's own, whoever else is called that.
+	assert_eq!(serde_json::from_str::<Value>(&kept).unwrap()["agents"][0]["peers"], json!(["worker"]));
+}
+
+#[tokio::test]
+async fn one_command_installs_several_and_takes_nobody_over() {
+	let (yard, _alone) = setup().await;
+	let key = |c: &str| format!("{}=", c.repeat(42) + "A");
+	let names = |agents: Vec<Agent>| agents.into_iter().map(|a| a.name).collect::<Vec<_>>();
+	yard.create("c", "keyc", "").await.unwrap();
+	yard.create("d", "keyd", "").await.unwrap();
+	let code = yard.invite_all(&["a", "b", "c", "d"].map(String::from)).await.unwrap();
+	assert!(!yard.invited("a", &code).await.unwrap(), "not before somebody runs it");
+	// One is installed on its own meanwhile, and one is another agent with the same name.
+	yard.invite("c").await.unwrap();
+	let own = yard.invite_of("c").await.unwrap().unwrap();
+	assert!(yard.start("c", &own).await.unwrap());
+	yard.remove("d").await.unwrap();
+	yard.create("d", "another", "").await.unwrap();
+	assert!(yard.start_all("wrong").await.unwrap().is_empty());
+	assert_eq!(names(yard.start_all(&code).await.unwrap()), ["a", "b"]);
+	assert!(yard.start("a", &code).await.unwrap() && !yard.start("d", &code).await.unwrap());
+	yard.join("a", &code, &key("x")).await.unwrap();
+	assert!(yard.join("a", &code, &key("y")).await.is_err(), "once for each");
+	assert_eq!(names(yard.start_all(&code).await.unwrap()), ["b"], "again, for who is left");
+	assert!(refusal(yard.invite_all(&["a".into()]).await).contains("installed already"));
+	yard.invite("b").await.unwrap();
+	assert!(yard.start_all(&code).await.unwrap().is_empty(), "a new offer ends it");
+}

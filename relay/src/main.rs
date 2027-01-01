@@ -8,6 +8,7 @@ mod mcp;
 mod yard;
 mod servers;
 mod start;
+mod templates;
 mod ui;
 mod wg;
 
@@ -276,6 +277,44 @@ async fn create(app: &App, name: &str, kind: &str) -> Result<()> {
 	Ok(())
 }
 
+/// Makes an account in Aegis for this agent, which may read there.
+async fn give_account(app: &App, name: &str, role: &str, teams: &[String]) -> Result<()> {
+	let yard = &app.yard;
+	if own_account(&yard.get(name).await?).await?.is_some() {
+		refuse!("{name} already has its own account in Aegis.");
+	}
+	let connection = connected_aegis().await?;
+	let made = aegis::create_agent(&connection, name, role, teams).await?;
+	let finish = async {
+		keep_aegis_key(&format!("agents/{name}"), &made.api_key).await?;
+		if let Some(access) = made.access {
+			servers::give_access(yard, name, &connection.server, aegis::READS, access).await?;
+			servers::switch(yard, name, &yard.get(name).await?.mcp_on).await?;
+		}
+		yard.set(name, &[("aegisUser", &made.id.to_string()), ("aegisKeyId", &made.api_key_id), ("aegisOwn", &connection.server)]).await
+	};
+	if let Err(e) = finish.await {
+		// Or its name would be taken at the next try.
+		aegis::delete_agent(&connection, made.id).await?;
+		return Err(e);
+	}
+	*app.aegis.lock().await = None;
+	Ok(())
+}
+/// With its keys, and its account in Aegis when the relay made that.
+async fn delete_agent(app: &App, name: &str) -> Result<()> {
+	let agent = app.yard.get(name).await?;
+	wg::remove_peer(&agent.public_key).await?; // first, so a failure later leaves it cut off
+	if let Some((connection, id)) = own_account(&agent).await? {
+		aegis::delete_agent(&connection, id).await?;
+		*app.aegis.lock().await = None;
+	}
+	bao::remove(&format!("agents/{name}")).await?;
+	servers::forget(name).await?;
+	bao::remove(&format!("tools/{name}")).await?; // tools of a gateway, given until 2026-12-28
+	app.yard.remove(name).await
+}
+
 /// Does what a button asks. False when there is no such action.
 async fn act(app: &App, user: &User, name: &str, action: &str, form: &Form) -> Result<bool> {
 	let yard = &app.yard;
@@ -344,27 +383,7 @@ async fn act(app: &App, user: &User, name: &str, action: &str, form: &Form) -> R
 			*app.aegis.lock().await = None;
 			look(yard, name);
 		}
-		"aegis-account" => {
-			if own_account(&yard.get(name).await?).await?.is_some() {
-				refuse!("{name} already has its own account in Aegis.");
-			}
-			let connection = connected_aegis().await?;
-			let made = aegis::create_agent(&connection, name, form.get("role"), &form.all("teams")).await?;
-			let finish = async {
-				keep_aegis_key(&secrets, &made.api_key).await?;
-				if let Some(access) = made.access {
-					servers::give_access(yard, name, &connection.server, aegis::READS, access).await?;
-					servers::switch(yard, name, &yard.get(name).await?.mcp_on).await?;
-				}
-				yard.set(name, &[("aegisUser", &made.id.to_string()), ("aegisKeyId", &made.api_key_id), ("aegisOwn", &connection.server)]).await
-			};
-			if let Err(e) = finish.await {
-				// Or its name would be taken at the next try.
-				aegis::delete_agent(&connection, made.id).await?;
-				return Err(e);
-			}
-			*app.aegis.lock().await = None;
-		}
+		"aegis-account" => give_account(app, name, form.get("role"), &form.all("teams")).await?,
 		"aegis-renew" => {
 			let Some((connection, id)) = own_account(&yard.get(name).await?).await? else {
 				refuse!("{name} has no account of its own in Aegis.");
@@ -384,18 +403,7 @@ async fn act(app: &App, user: &User, name: &str, action: &str, form: &Form) -> R
 			yard.set(name, &[("aegisUser", &user.to_string()), ("aegisKeyId", &key_id), ("aegisOwn", "")]).await?;
 			*app.aegis.lock().await = None;
 		}
-		"revoke" => {
-			let agent = yard.get(name).await?;
-			wg::remove_peer(&agent.public_key).await?; // first, so a failure later leaves it cut off
-			if let Some((connection, id)) = own_account(&agent).await? {
-				aegis::delete_agent(&connection, id).await?;
-				*app.aegis.lock().await = None;
-			}
-			bao::remove(&secrets).await?;
-			servers::forget(name).await?;
-			bao::remove(&format!("tools/{name}")).await?; // tools of a gateway, given until 2026-12-28
-			yard.remove(name).await?;
-		}
+		"revoke" => delete_agent(app, name).await?,
 		_ if action.starts_with("mcp") => {
 			if action == "mcp-look" {
 				look(yard, name);
@@ -520,7 +528,7 @@ async fn view_of(app: &App, user: &User, path: &str, asked: Asked) -> Result<Opt
 	let Asked { before, find, archive, category } = asked;
 	let about = user.admin && [Some(ui::READS), Some(ui::STEPS)].contains(&ui::beyond(path));
 	let name = path.strip_prefix("/agents/").filter(|_| !about);
-	if name.is_none() && !about && !["/", "/all", ui::SITE, ui::MACHINES, "/category", "/new", ui::OVERVIEW, "/people", "/aegis", "/logins", "/git", "/account"].contains(&path) {
+	if name.is_none() && !about && !["/", "/all", ui::SITE, ui::MACHINES, "/category", "/new", "/template", "/install", ui::OVERVIEW, "/people", "/aegis", "/logins", "/git", "/account"].contains(&path) {
 		return Ok(None);
 	}
 	let mut agents = app.yard.list().await?;
@@ -630,12 +638,23 @@ async fn ui_request(app: &Arc<App>, from: IpAddr, method: Method, uri: Uri, head
 	}
 	let path = uri.path();
 	let parts: Vec<&str> = path.split('/').skip(1).collect();
-	if let ["join", name, code] = parts[..] {
-		// Both end up in a script, so nothing else may get through.
-		let safe = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c));
-		if safe(name) && safe(code) {
-			return join_request(app, method, path, name, code, body).await;
+	// These end up in a script, so nothing else may get through.
+	let safe = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c));
+	if let (&Method::GET, ["join", code]) = (&method, &parts[..])
+		&& safe(code)
+	{
+		let mut agents = vec![];
+		for agent in app.yard.start_all(code).await? {
+			let saved = bao::Login::for_agent(&agent, &agent.harness).await?.is_some();
+			agents.push((agent, saved));
 		}
+		return Ok(plain(start::swarm_script(&app.origin, code, &agents)));
+	}
+	if let ["join", name, code] = parts[..]
+		&& safe(name)
+		&& safe(code)
+	{
+		return join_request(app, method, path, name, code, body).await;
 	}
 	let header = |name| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or_default();
 	let query = |key: &str| form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes()).find(|(k, _)| k == key).map(|(_, v)| v.into_owned()).unwrap_or_default();
@@ -689,9 +708,8 @@ async fn ui_request(app: &Arc<App>, from: IpAddr, method: Method, uri: Uri, head
 		let form = Form(form_urlencoded::parse(&body).into_owned().collect());
 		let (location, what) = match parts[..] {
 			["agents"] => {
-				let name = form.get("name");
-				create(app, name, form.get("kind")).await?;
-				(format!("/agents/{name}"), format!("{path} {name}"))
+				let to = templates::make_new(app, &form).await?;
+				(to.clone(), format!("{path} {to}"))
 			}
 			["aegis"] => {
 				let connection = aegis::Connection { server: aegis::check_server(form.get("server"))?, token: form.get("token").trim().into() };
@@ -779,6 +797,11 @@ async fn ui_request(app: &Arc<App>, from: IpAddr, method: Method, uri: Uri, head
 				let to = if now.is_empty() { ui::SITE.into() } else { format!("{}&saved={action}", ui::category_path(&now)) };
 				(to, format!("{path} {:?}", form.get("category")))
 			}
+			["template", action] => {
+				let Some(to) = templates::act(app, &user, action, &form).await? else { return Ok(StatusCode::NOT_FOUND.into_response()) };
+				let what = ["template", "agent", "category"].map(|f| form.get(f)).concat();
+				(to.clone(), format!("{path} {what:?}, {to}"))
+			}
 			["agents", name, action] if act(app, &user, name, action, &form).await? => {
 				let to = match action {
 					"revoke" => "/".into(),
@@ -825,6 +848,19 @@ async fn ui_request(app: &Arc<App>, from: IpAddr, method: Method, uri: Uri, head
 	let Some(view) = view_of(app, &user, path, Asked { before: query("before"), find: query("q").trim().into(), archive: query("archive"), category: query("name") }).await? else {
 		return Ok(no_page());
 	};
+	if path == "/install" {
+		let new: Vec<&String> = view.agents.iter().filter(|a| a.is_new()).map(|a| &a.name).collect();
+		let asked: Vec<String> = form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes()).filter(|(k, _)| k == "agents").map(|(_, v)| v.into_owned()).collect();
+		// One that was installed since is not in the next command.
+		let chosen: Vec<String> = new.iter().filter(|n| asked.is_empty() || asked.contains(n)).map(|n| n.to_string()).collect();
+		let code = if chosen.is_empty() { None } else { Some(app.yard.invite_all(&chosen).await?) };
+		let more = ui::More { page: start::swarm_page(&view, &app.origin, &new, &chosen, code.as_deref()), ..Default::default() };
+		let mut response = shown(StatusCode::OK, ui::page(&view, &app.endpoints, &Arc::default(), &more, ""));
+		if code.is_some() {
+			response.headers_mut().insert(header::REFRESH, start::SWARM_PAGE_S.into());
+		}
+		return Ok(response);
+	}
 	// What the script shows at once when somebody goes to another agent. The settings take longer, and come after it.
 	if let (Some(agent), "messages") = (&view.agent, query("only").as_str()) {
 		return Ok(shown(StatusCode::OK, ui::chat(&view, agent)));
@@ -865,6 +901,8 @@ async fn ui_request(app: &Arc<App>, from: IpAddr, method: Method, uri: Uri, head
 			let used = view.agents.iter().filter(|a| a.shares_key && !a.git_key.is_empty()).count();
 			ui::More { page: git::shared_page(&app.yard.shared_git().await?, used, &query("saved")), ..Default::default() }
 		}
+		(None, ["new"]) => ui::More { page: templates::list(&app.yard).await?, ..Default::default() },
+		(None, ["template"]) => ui::More { page: templates::page(app, &view, query).await?, ..Default::default() },
 		(None, ["category"]) => ui::More { page: ui::category(&view, &aegis, &app.git_hosts, &query("saved"))?, ..Default::default() },
 		(None, ["agents", name, "steps"]) => {
 			let agent = app.yard.get(name).await?;
@@ -1021,12 +1059,12 @@ mod tests {
 		for path in ["/", "/all", "/live", "/account", "/app.js", "/font.woff2", "/agents/mine"] {
 			assert!(open(Method::GET, path), "{path}");
 		}
-		for path in ["/site", "/site/machines", "/category", "/new", "/settings", "/aegis", "/logins", "/git", "/people", "/agents/other", "/agents/mine/wg0.conf", "/agents/mine/context", "/agents/mine/steps", "/agents/mine/", "/agents/", "/x"] {
+		for path in ["/site", "/site/machines", "/category", "/new", "/template", "/install", "/settings", "/aegis", "/logins", "/git", "/people", "/agents/other", "/agents/mine/wg0.conf", "/agents/mine/context", "/agents/mine/steps", "/agents/mine/", "/agents/", "/x"] {
 			assert!(!open(Method::GET, path), "{path}");
 		}
 		assert!(open(Method::POST, "/account/password") && open(Method::POST, "/account/nick"));
 		assert!(open(Method::POST, "/agents/mine/send") && open(Method::POST, "/agents/mine/stop"));
-		for path in ["/guide", "/site/sync", "/category/members", "/category/rename", "/category/move", "/category/talk", "/category/repos", "/category/sync", "/category/on", "/category/off", "/category/delete", "/agents/other/send", "/agents/other/stop", "/agents", "/category/add", "/aegis", "/logins/codex", "/logins/codex/remove", "/account/logins/codex", "/account/logins/codex/remove", "/git", "/git/key", "/git/remove", "/people", "/people/ana/password", "/people/ana/remove", "/people/ana/agents", "/people/ana/role"] {
+		for path in ["/guide", "/template/make", "/template/save", "/template/delete", "/site/sync", "/category/members", "/category/rename", "/category/move", "/category/talk", "/category/repos", "/category/sync", "/category/on", "/category/off", "/category/delete", "/agents/other/send", "/agents/other/stop", "/agents", "/category/add", "/aegis", "/logins/codex", "/logins/codex/remove", "/account/logins/codex", "/account/logins/codex/remove", "/git", "/git/key", "/git/remove", "/people", "/people/ana/password", "/people/ana/remove", "/people/ana/agents", "/people/ana/role"] {
 			assert!(!open(Method::POST, path), "{path}");
 		}
 		for action in ["instructions", "git-add", "peers", "link", "promote", "demote", "people", "describe", "group", "forget", "archive", "reload", "invite", "clear", "delete-todo", "harness", "account", "sign-in", "sign-in-code", "sign-out", "fresh", "context", "aegis-key", "aegis-account", "aegis-renew", "aegis-look", "revoke", "on", "off", "git", "git-repos", "git-new-key", "git-key", "git-look", "git-off", "mcp-aegis", "mcp-remove", "mcp-key", "mcp-key-remove", "mcp-on", "mcp-look"] {

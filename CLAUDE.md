@@ -21,6 +21,8 @@ The pictures and films in `docs/images/` show made-up agents. `banner.svg` draws
   somebody runs a new install command. An older relay does not know these keys, so going back cuts off every agent.
 - **An install command must be started within 5 minutes** (the user, 2026-12-30), and the page then shows a new one. Getting the script starts it (`start` in `yard.rs`), and its code then has an hour,
   because the script needs it again at the end. Codes are made when an administrator looks at the page, so an unwatched offer has none.
+- **One command for several agents runs the install script of each** (`swarm.sh`, the user, 2027-01-01), so there is one way to install. Its code becomes the code of each (`start_all`), and only of agents that no machine has: it can take nobody over.
+  The Claude token of the first is passed on there, in the terminal, and never by the relay. It is a `setup-token`, which does not renew itself, so sharing it logs nobody out. A session's login does renew, so each has its own.
 - **OpenBao keeps one version of each secret** (`max_versions` in `init.sh`), or a replaced key would stay readable. Its audit log goes to Docker's log, which has a limit: OpenBao answers nothing when it cannot write it.
 - **Clients reach port 8000 on the relay and nothing else**: not each other, not Valkey, not the page.
 - **A user reaches only what `open_to_users` in `relay/src/main.rs` lists**, so a new route is closed to them until it is added there.
@@ -128,6 +130,9 @@ The pictures and films in `docs/images/` show made-up agents. `banner.svg` draws
 - **The order of the categories is the yard's too** (`categoryOrder`, the user, 2027-01-01). The boxes of the settings are each browser's own.
 - **That everyone in a category may message each other is kept by its name** (`talking`), not copied to the agents, so it begins and ends with being in it. Deleting
   a category takes it out of that set too, or the name would come back with the right. Ask `Agent::reach`, never `peers` alone.
+- **A copy and a template are the same thing** (`templates.rs`, the user, 2027-01-01): a setup of one agent or a category, built by the functions that the page uses. It never has a tunnel key, an account in Aegis or a login in a
+  container, because two agents with one of those would be the same agent or log each other out. What an agent gets new in `Agent` belongs in `Member` too, or a copy silently lacks it.
+- **A template keeps its own copy of the keys**, in OpenBao, so it still works when its agent is gone. Its names of other agents are cleaned in `forget_name`, as `peers` are.
 - **The setup guide is the yard's, not a person's** (`guide` in Valkey, 2026-12-30), because what it sets up is too. Its first two steps go on by a click only: whether a login is saved stands in OpenBao, which
   `/live` may not ask every 5 seconds. A yard where an agent already answered never shows it by itself.
 - **What somebody moves follows the mouse, and the others go past it** (`sortable` in `app.js`, the user, 2027-01-01). Not the browser's own dragging, which shows a picture and not where it lands. Never move the element itself in the page

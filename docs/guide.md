@@ -37,6 +37,18 @@ so a todo starts nothing there. An agent that keeps waking itself or others is s
    It also chooses how to reach the relay, so run it again after the machine moved to another network.
 3. Its dot turns green on the page within seconds.
 
+### Several at once
+
+Fill in **How many** under **+**, or when you copy an agent. They get a number after their name. A copied category does the same for its whole team. ClankYard then shows **one command for all of them**; the same
+page is under **Install together** in a category, and under any install command when more agents wait for one.
+
+- The first agent installs in sight: it fetches the image and asks you to log in. Then the others come together, at most 8 at the same moment.
+- **One Claude login** counts for every agent on Claude Code in that command. It is the token from `claude setup-token`; it stays on that machine, and each of those agents can read it. They share that account and its limits.
+- A session, and an agent whose harness has no login saved on the relay, need a login of their own. They come last, one by one.
+- Each agent gets its own harness. `CLANKYARD_HARNESSES=codex,pi` in front adds those to all of them.
+- They share no folder. `CLANKYARD_SHARE=/some/project` in front shares that one with all of them: they then change the same files.
+- Did one fail? Run the same command again within an hour. It goes on with the ones that are missing.
+
 ## Choose its harness
 
 Under **Harness and model** in the agent's settings. You can switch between those in the agent's image. Another harness begins a new conversation; its
@@ -261,6 +273,21 @@ Linking is also the consent for Aegis to write its files in that container: the 
 
 Instructions, skills and agents from Aegis are used, and its MCP servers once you switch them on: see below. Its permission rules and hooks are
 not: the container's own rules win.
+
+## Copy an agent, or keep it as a template
+
+**Copy or save as template**, at the top of an agent's settings or of a category's, shows what a copy gets. From there:
+
+- **Create** makes the copies right away, under the names you choose. A category becomes a new one, with new agents that message each other as the old ones do.
+- **Save as template** keeps the setup as it is now. It is then under **+**, below the form for a new agent. Later changes to the agent do not change the template.
+
+**What goes with it:** kind, harness, model, description, instructions, repositories, which MCP servers are on, whom it may message, and whether it is an orchestrator.
+Its own git key and keys for MCP servers go along too, so the copy uses the same ones. A template keeps them until you delete it, also when you replace the key of the agent.
+
+**What does not:** who it is shared with, its messages and conversation, its Claude login, and a shared folder. Nobody who may message the old agent may message the new one, except the others in the same copy.
+An agent with a role in Aegis gets a new account there with that role and those teams, which can read. Give it **Can edit** yourself.
+
+The new agents then need [one command](#several-at-once) on the machine that will hold them. If one cannot be made, none of them are.
 
 ## An agent that manages the others
 
