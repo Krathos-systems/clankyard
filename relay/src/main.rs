@@ -767,7 +767,7 @@ async fn ui_request(app: &Arc<App>, from: IpAddr, method: Method, uri: Uri, head
 				let step = form.get("step");
 				app.yard.set_guide(step).await?;
 				// The next thing to press is there.
-				(if ["0", "1", "2"].contains(&step) { ui::OVERVIEW } else { "/" }.into(), format!("{path} {step}"))
+				(if ["0", "1", "6"].contains(&step) { ui::OVERVIEW } else { "/" }.into(), format!("{path} {step}"))
 			}
 			["site", "sync"] => {
 				let all: Vec<String> = app.yard.list().await?.into_iter().map(|a| a.name).collect();
@@ -833,9 +833,11 @@ async fn ui_request(app: &Arc<App>, from: IpAddr, method: Method, uri: Uri, head
 			let just = query("saved");
 			let reported = app.yard.reported(&agent.name).await?;
 			look(&app.yard, &agent.name);
+			let (servers, aegis_access) = servers::sections(agent, reported.as_ref(), &aegis, &just).await?;
 			ui::More {
 				git: git::section(agent, &aegis, &app.git_hosts, &just),
-				servers: servers::section(agent, reported.as_ref(), &aegis, &just).await?,
+				servers,
+				aegis_access,
 				instructions: ui::own_instructions(agent, app.yard.instructions(&agent.name).await?, reported.as_ref(), &just),
 				page: Html::default(),
 			}
@@ -1023,7 +1025,7 @@ mod tests {
 		for path in ["/guide", "/site/sync", "/category/members", "/category/rename", "/category/move", "/category/talk", "/category/repos", "/category/sync", "/category/on", "/category/off", "/category/delete", "/agents/other/send", "/agents/other/stop", "/agents", "/category/add", "/aegis", "/logins/codex", "/logins/codex/remove", "/account/logins/codex", "/account/logins/codex/remove", "/git", "/git/key", "/git/remove", "/people", "/people/ana/password", "/people/ana/remove", "/people/ana/agents", "/people/ana/role"] {
 			assert!(!open(Method::POST, path), "{path}");
 		}
-		for action in ["instructions", "git-add", "peers", "link", "promote", "demote", "people", "describe", "group", "forget", "archive", "reload", "invite", "clear", "delete-todo", "harness", "account", "sign-in", "sign-in-code", "sign-out", "fresh", "context", "aegis-key", "aegis-account", "aegis-renew", "aegis-look", "revoke", "on", "off", "git", "git-repos", "git-new-key", "git-key", "git-look", "git-off", "mcp-aegis", "mcp-remove", "mcp-on", "mcp-look"] {
+		for action in ["instructions", "git-add", "peers", "link", "promote", "demote", "people", "describe", "group", "forget", "archive", "reload", "invite", "clear", "delete-todo", "harness", "account", "sign-in", "sign-in-code", "sign-out", "fresh", "context", "aegis-key", "aegis-account", "aegis-renew", "aegis-look", "revoke", "on", "off", "git", "git-repos", "git-new-key", "git-key", "git-look", "git-off", "mcp-aegis", "mcp-remove", "mcp-key", "mcp-key-remove", "mcp-on", "mcp-look"] {
 			assert!(!open(Method::POST, &format!("/agents/mine/{action}")), "{action}");
 		}
 	}

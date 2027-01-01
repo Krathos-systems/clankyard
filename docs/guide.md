@@ -114,7 +114,7 @@ one machine, give each its own project and config:
 
 ## The setup guide
 
-A new yard shows administrators what to do first: logins, git, Aegis, a first agent, its install command, a first message and the Construction Site. It dims the page around what to press.
+A new yard shows administrators what to do first: logins, git, a first agent, its install command, a first message, the Construction Site, and Aegis for who uses it. It dims the page around what to press.
 It stays until somebody presses **Close** or **Finish**, and then it is closed for every administrator. The overview of the server settings brings it back.
 
 ## The page
@@ -165,8 +165,9 @@ An agent's settings are beside its messages, or behind the button at the top rig
 | **People and agents** | Which agents it may start messages to, and which users may use it. Without any agents it does the work, but cannot send. |
 | **Harness and model** | What it runs on, see [above](#choose-its-harness), and which model. Counts from its next message; another model goes on in the same conversation. A container from before 2026-12-29 needs its install command again for this. **Start fresh after 12 quiet hours** begins a new conversation with the next message, which saves reading the old one again; its files and memory stay. A session has neither: choose the model in the Claude app. |
 | **Instructions and skills** | What it always reads first, and every file it reads: see below |
-| **Aegis** | Its role and teams, its account or key, and its MCP servers: see below |
 | **Git** | Its repositories, its name on commits and its SSH key: see below |
+| **MCP servers** | Which ones it may start: see below |
+| **Aegis** | Its role and teams, and its account or key: see below |
 | **Machine** | The Claude account it is signed in with, the machine and folder it runs on, its address, and a new install command for another machine |
 | **Reset or delete** | Forget the conversation (not for sessions), delete waiting messages, delete the agent |
 
@@ -297,8 +298,31 @@ An agent installed before this existed (2026-12-26) needs its install command on
 
 ## Give an agent MCP servers
 
-Add them in Aegis, for the agent's role or for a repository it has. In the agent's settings, **Aegis** then lists them under **MCP servers**, each with a switch. They start off.
-Aegis's secrets work, and stay out of files. A repository's own `.mcp.json` is listed too, also without Aegis. Of two servers with one name, the one from Aegis is used.
+They come from a repository the agent has, or from Aegis. The agent's settings list them under **MCP servers**, each with a switch. They start off.
+
+**From a repository:** commit the MCP file of the agent's harness there.
+
+| Harness | File |
+|---|---|
+| Claude Code, Copilot | `.mcp.json` |
+| Codex | `.codex/config.toml` |
+| Grok Build | `.cursor/mcp.json` |
+| Antigravity | `.agents/mcp_config.json` |
+| Pi | `.pi/mcp.json` |
+
+Never put a key in that file. Refer to it by a name:
+
+```json
+{ "mcpServers": { "github": { "type": "http", "url": "https://api.githubcopilot.com/mcp/", "headers": { "Authorization": "Bearer ${GITHUB_TOKEN}" } } } }
+```
+
+Then add `GITHUB_TOKEN` under **MCP servers**, **Keys**. Until then the page says "Add the key GITHUB_TOKEN" beside a server that is on. `${NAME:-default}` has a value for when there is no such key. Each agent has its own keys.
+The relay keeps them in OpenBao, and the page never shows them again.
+
+Every server that is on can ask for every key of that agent. So whoever can push to that repository could have a key sent somewhere else: give an agent only keys that may do little.
+
+**From Aegis:** add them there, for the agent's role or for a repository it has. Aegis's secrets work, and stay out of files. Of two servers with one name, the one from Aegis is used.
+
 Switch on a repository's own server only if you trust everybody who can push there: a later push can change what it runs.
 
 The server runs in the agent's container. The page says within a minute or two whether it works, or why not. An agent has a change at its next message,

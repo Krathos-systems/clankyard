@@ -814,7 +814,7 @@ async fn an_orchestrator_gives_known_repositories_and_found_servers_and_starts_o
 fn the_guide_follows_the_agents_and_stays_away_from_a_yard_that_works() {
 	let agent = |last_seen, said_at| Agent { last_seen, said_at, ..Agent::default() };
 	let (none, new, there, answered) = (vec![], vec![agent(0, 0)], vec![agent(0, 0), agent(1, 0)], vec![agent(1, 1)]);
-	assert_eq!([&none, &new, &there, &answered].map(|a| guide_step("3", a)), [Some(3), Some(4), Some(5), Some(6)]);
+	assert_eq!([&none, &new, &there, &answered].map(|a| guide_step("2", a)), [Some(2), Some(3), Some(4), Some(5)]);
 	assert_eq!([&none, &answered].map(|a| guide_step("1", a)), [Some(1), Some(1)]);
 	assert_eq!([&none, &there, &answered].map(|a| guide_step("", a)), [Some(0), Some(0), None]);
 	assert_eq!([guide_step("done", &none), guide_step("5", &none)], [None, Some(5)]);
