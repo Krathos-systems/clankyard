@@ -146,6 +146,8 @@ const SENT: &str = "sent:";
 const TALKING: &str = "talking";
 /// Every category that somebody made, also one without agents.
 const CATEGORIES: &str = "categories";
+/// Their names in the order that somebody dragged them in. One that is not in here comes last.
+const CATEGORY_ORDER: &str = "categoryOrder";
 /// Between the starts of two syncs. Aegis takes 600 requests a minute from one address, so this leaves 150 for each.
 const SYNC_EVERY_MS: i64 = 15_000;
 /// What the runner says of a turn that it was told to stop.
@@ -419,6 +421,8 @@ pub struct Agent {
 	pub aegis_key_id: String,
 	/// The address of the Aegis where the relay made an account for it. Empty when somebody pasted a key.
 	pub aegis_own: String,
+	/// What it may do in Aegis, as Aegis said last. "" when that was not asked.
+	pub access_level: String,
 	/// The public half. The other one is in OpenBao.
 	pub git_key: String,
 	pub git_name: String,
@@ -529,7 +533,7 @@ pub struct Todo {
 	pub hops: u32,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Logged {
 	/// Its place in the log: the time in milliseconds, a dash and a number.
 	pub id: String,
@@ -766,6 +770,7 @@ impl Yard {
 			aegis_user: take("aegisUser"),
 			aegis_key_id: take("aegisKeyId"),
 			aegis_own: take("aegisOwn"),
+			access_level: take("accessLevel"),
 			git_key,
 			git_name,
 			git_email: if shares_name { git.email } else { take("gitEmail") },
@@ -826,6 +831,27 @@ impl Yard {
 		let kept: BTreeSet<String> = self.db().smembers(CATEGORIES).await?;
 		Ok(self.categories().await?.into_iter().map(|(_, c)| c).filter(|c| !c.is_empty()).chain(kept).collect())
 	}
+	/// All of them, as the list shows them.
+	pub async fn category_order(&self) -> Result<Vec<String>> {
+		let order: Vec<String> = self.db().lrange(CATEGORY_ORDER, 0, -1).await?;
+		let mut all: Vec<String> = self.category_names().await?.into_iter().collect();
+		all.sort_by_cached_key(|c| (order.iter().position(|o| o == c).unwrap_or(usize::MAX), c.to_lowercase()));
+		Ok(all)
+	}
+	/// Puts it before another one, or last with "".
+	pub async fn move_category(&self, category: &str, before: &str) -> Result<()> {
+		let mut order = self.category_order().await?;
+		if [category, before].iter().any(|c| !c.is_empty() && !order.iter().any(|o| o == c)) {
+			refuse!("That category is gone.");
+		}
+		if category == before {
+			return Ok(());
+		}
+		order.retain(|c| c != category);
+		let at = order.iter().position(|c| c == before).unwrap_or(order.len());
+		order.insert(at, category.into());
+		Ok(redis::pipe().atomic().del(CATEGORY_ORDER).ignore().rpush(CATEGORY_ORDER, order).ignore().query_async(&mut self.db()).await?)
+	}
 	/// Before an agent leaves one, or it could be gone. With a new one, when there is.
 	async fn keep_categories(&self, new: Option<&str>) -> Result<()> {
 		let mut all = self.category_names().await?;
@@ -841,7 +867,7 @@ impl Yard {
 			pipe.hset(agent_key(&name), "group", "").ignore();
 		}
 		// Or a new one with the same name would come with the right to talk.
-		pipe.srem(CATEGORIES, category).ignore().srem(TALKING, category).ignore();
+		pipe.srem(CATEGORIES, category).ignore().srem(TALKING, category).ignore().lrem(CATEGORY_ORDER, 0, category).ignore();
 		Ok(pipe.query_async(&mut self.db()).await?)
 	}
 
@@ -896,6 +922,8 @@ impl Yard {
 			pipe.hset(agent_key(&name), "group", &new).ignore();
 		}
 		pipe.srem(TALKING, old).ignore().srem(CATEGORIES, old).ignore().sadd(CATEGORIES, &new).ignore();
+		// In its place, when it has one.
+		pipe.linsert_before(CATEGORY_ORDER, old, &new).ignore().lrem(CATEGORY_ORDER, -1, old).ignore();
 		if talks {
 			pipe.sadd(TALKING, &new).ignore();
 		}

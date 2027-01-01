@@ -303,7 +303,10 @@ async fn act(app: &App, user: &User, name: &str, action: &str, form: &Form) -> R
 		"stop" => yard.stop(name).await?,
 		"promote" | "demote" => yard.promote(name, action == "promote").await?,
 		"forget" => yard.forget(name).await?,
-		"reload" => yard.reload(name).await?,
+		"reload" => {
+			yard.reload(name).await?;
+			look(yard, name);
+		}
 		"harness" => yard.set_harness(name, form.get("harness"), form.get(&format!("model-{}", form.get("harness")))).await?,
 		// Only their own: nobody can put an agent on somebody else's account.
 		"account" => match form.get("account") {
@@ -337,7 +340,10 @@ async fn act(app: &App, user: &User, name: &str, action: &str, form: &Form) -> R
 				yard.reload(name).await?;
 			}
 		}
-		"aegis-look" => *app.aegis.lock().await = None,
+		"aegis-look" => {
+			*app.aegis.lock().await = None;
+			look(yard, name);
+		}
 		"aegis-account" => {
 			if own_account(&yard.get(name).await?).await?.is_some() {
 				refuse!("{name} already has its own account in Aegis.");
@@ -346,6 +352,10 @@ async fn act(app: &App, user: &User, name: &str, action: &str, form: &Form) -> R
 			let made = aegis::create_agent(&connection, name, form.get("role"), &form.all("teams")).await?;
 			let finish = async {
 				keep_aegis_key(&secrets, &made.api_key).await?;
+				if let Some(access) = made.access {
+					servers::give_access(yard, name, &connection.server, aegis::READS, access).await?;
+					servers::switch(yard, name, &yard.get(name).await?.mcp_on).await?;
+				}
 				yard.set(name, &[("aegisUser", &made.id.to_string()), ("aegisKeyId", &made.api_key_id), ("aegisOwn", &connection.server)]).await
 			};
 			if let Err(e) = finish.await {
@@ -386,7 +396,12 @@ async fn act(app: &App, user: &User, name: &str, action: &str, form: &Form) -> R
 			bao::remove(&format!("tools/{name}")).await?; // tools of a gateway, given until 2026-12-28
 			yard.remove(name).await?;
 		}
-		_ if action.starts_with("mcp") => return servers::act(yard, name, action, form).await,
+		_ if action.starts_with("mcp") => {
+			if action == "mcp-look" {
+				look(yard, name);
+			}
+			return servers::act(yard, name, action, form).await;
+		}
 		_ if action.starts_with("git") => {
 			let aegis = aegis_state(app).await?;
 			return git::act(yard, &aegis, &app.git_hosts, name, action, form).await;
@@ -415,6 +430,7 @@ async fn act_on_category(app: &App, action: &str, form: &Form) -> Result<Option<
 			yard.rename_category(name, form.get("to")).await?;
 			return Ok(Some(form.get("to").split_whitespace().collect::<Vec<_>>().join(" ")));
 		}
+		"move" => yard.move_category(name, form.get("before")).await?,
 		"talk" => yard.let_talk(name, form.get("talk") == "1").await?,
 		"repos" => git::for_all(yard, &*known_aegis_or_wait(app).await?, &app.git_hosts, &members, form.get("repo"), form.get("give") == "1", None).await?,
 		"add" => {
@@ -439,8 +455,18 @@ async fn act_on_category(app: &App, action: &str, form: &Form) -> Result<Option<
 async fn sync_all(yard: &Yard, names: &[String]) -> Result<()> {
 	for agent in yard.list().await?.iter().filter(|a| names.contains(&a.name) && !a.aegis_user.is_empty()) {
 		yard.reload(&agent.name).await?;
+		look(yard, &agent.name);
 	}
 	Ok(())
+}
+/// Asks what it may do in Aegis, behind the page: Aegis can be slow. An open page shows the answer at its next refresh.
+fn look(yard: &Yard, name: &str) {
+	let (yard, name) = (yard.clone(), name.to_string());
+	tokio::spawn(async move {
+		if let Err(e) = servers::look(&yard, &name).await {
+			eprintln!("Access of {name} to Aegis: {e:#}");
+		}
+	});
 }
 /// What Aegis said last is good enough for the list of repositories, and does not keep a click waiting.
 async fn known_aegis_or_wait(app: &App) -> Result<Arc<ui::Aegis>> {
@@ -533,7 +559,7 @@ async fn view_of(app: &App, user: &User, path: &str, asked: Asked) -> Result<Opt
 		Some(a) => app.yard.archived(&a.name, chat.as_ref(), &before, &find).await?,
 		None => app.yard.recent(only.as_deref(), agent.as_ref().map_or("", |a| &a.cleared), &before, &find).await?,
 	};
-	let categories = if user.admin { app.yard.category_names().await? } else { Default::default() };
+	let categories = if user.admin { app.yard.category_order().await? } else { Default::default() };
 	let guide = if user.admin { yard::guide_step(&app.yard.guide().await?, &agents) } else { None };
 	let talking = if user.admin { app.yard.talking().await? } else { Default::default() };
 	// They name folders and show what is in files, as the raw errors do.
@@ -806,6 +832,7 @@ async fn ui_request(app: &Arc<App>, from: IpAddr, method: Method, uri: Uri, head
 		(Some(agent), _) if user.admin => {
 			let just = query("saved");
 			let reported = app.yard.reported(&agent.name).await?;
+			look(&app.yard, &agent.name);
 			ui::More {
 				git: git::section(agent, &aegis, &app.git_hosts, &just),
 				servers: servers::section(agent, reported.as_ref(), &aegis, &just).await?,
@@ -993,7 +1020,7 @@ mod tests {
 		}
 		assert!(open(Method::POST, "/account/password") && open(Method::POST, "/account/nick"));
 		assert!(open(Method::POST, "/agents/mine/send") && open(Method::POST, "/agents/mine/stop"));
-		for path in ["/guide", "/site/sync", "/category/members", "/category/rename", "/category/talk", "/category/repos", "/category/sync", "/category/on", "/category/off", "/category/delete", "/agents/other/send", "/agents/other/stop", "/agents", "/category/add", "/aegis", "/logins/codex", "/logins/codex/remove", "/account/logins/codex", "/account/logins/codex/remove", "/git", "/git/key", "/git/remove", "/people", "/people/ana/password", "/people/ana/remove", "/people/ana/agents", "/people/ana/role"] {
+		for path in ["/guide", "/site/sync", "/category/members", "/category/rename", "/category/move", "/category/talk", "/category/repos", "/category/sync", "/category/on", "/category/off", "/category/delete", "/agents/other/send", "/agents/other/stop", "/agents", "/category/add", "/aegis", "/logins/codex", "/logins/codex/remove", "/account/logins/codex", "/account/logins/codex/remove", "/git", "/git/key", "/git/remove", "/people", "/people/ana/password", "/people/ana/remove", "/people/ana/agents", "/people/ana/role"] {
 			assert!(!open(Method::POST, path), "{path}");
 		}
 		for action in ["instructions", "git-add", "peers", "link", "promote", "demote", "people", "describe", "group", "forget", "archive", "reload", "invite", "clear", "delete-todo", "harness", "account", "sign-in", "sign-in-code", "sign-out", "fresh", "context", "aegis-key", "aegis-account", "aegis-renew", "aegis-look", "revoke", "on", "off", "git", "git-repos", "git-new-key", "git-key", "git-look", "git-off", "mcp-aegis", "mcp-remove", "mcp-on", "mcp-look"] {

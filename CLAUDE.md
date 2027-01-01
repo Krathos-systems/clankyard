@@ -45,6 +45,8 @@ The pictures and films in `docs/images/` show made-up agents. `banner.svg` draws
 - **A managed `PreToolUse` hook allows `mcp__*`**, because Claude Code takes no such wildcard as an allow rule (2.1.358). Which servers there are is the rule.
 - **The relay makes accounts through Aegis's API, not with the tools of `aegis-mcp`** (2026-12-28). Those give a new key to the model, so it ends up in a conversation and in the steps.
 - **`aegisOwn` is the address of the Aegis that made the account, not a yes or no.** Ids start at 1 on every server, so after a new connection the relay could change or delete somebody else's.
+- **A new account in Aegis may read there** (the user, 2027-01-01), and the same call makes its token. Older accounts keep what they have.
+- **What an agent may do in Aegis is what Aegis says** (`accessLevel`, asked by `look` with the agent's own token), not what the relay gave: somebody can change it there. OpenBao's copy only counts until the first answer.
 - **Aegis has no call that only ends a token**, so `end_token` asks for a new one and drops it.
 - **Servers from Aegis and from a tracked `.mcp.json` start off** (tracked ones are used since 2026-12-31, decided by the user). A switch goes by name, so whoever can push to that repository can change what a server that is on runs here.
 - **No toolchain on the host or in the CI image.** The Dockerfile and `test.yml` each bring their own Rust.
@@ -121,10 +123,13 @@ The pictures and films in `docs/images/` show made-up agents. `banner.svg` draws
   a message does, also to the agent itself: one that keeps waking itself stops after `MAX_HOPS`, so todos are no schedule that repeats forever. Whom it may message is asked again at delivery.
 - **Other agents get an agent's description, never its category** (`list_agents`, 2026-12-28): without it they had only a name to guess from. A category may name a client.
 - **A category is a name on its agents** (`group`) and in the set `categories`, which keeps one without agents until somebody deletes it (2026-12-30). Kept by the relay, so every administrator sees the same. Users never get those names: they may be a client's.
+- **The order of the categories is the yard's too** (`categoryOrder`, the user, 2027-01-01). The boxes of the settings are each browser's own.
 - **That everyone in a category may message each other is kept by its name** (`talking`), not copied to the agents, so it begins and ends with being in it. Deleting
   a category takes it out of that set too, or the name would come back with the right. Ask `Agent::reach`, never `peers` alone.
 - **The setup guide is the yard's, not a person's** (`guide` in Valkey, 2026-12-30), because what it sets up is too. Its first three steps go on by a click only: whether a login is saved stands in OpenBao, which
   `/live` may not ask every 5 seconds. A yard where an agent already answered never shows it by itself.
+- **The settings have only the names of the files an agent reads.** Their texts can be 500 kB, so the script gets them from the page of `reads` at the first one somebody opens or searches.
+- **What only agents read is folded on an agent's page** (`between_agents` in `ui.rs`), also for users. An open one is known by the messages in it: its first one changes when older ones leave the page.
 - **Every form also works without the script.** With it, sending, stopping and saving happen in place (`inPlace` and `save` in `app.js`):
   a redirect means it worked, plain text is the reason why not.
 - **Amber only means that an agent is working** in the list, on cards and in messages, and no pixel figure has the colour of a state. Tags have the colours of Aegis: role purple, team blue,

@@ -681,6 +681,32 @@ async fn a_category_lets_its_agents_talk_only_while_they_are_in_it() {
 }
 
 #[tokio::test]
+async fn categories_stay_in_the_order_somebody_gave_them() {
+	let (yard, _alone) = setup().await;
+	for name in ["b", "C", "a"] {
+		yard.set_members(name, &[]).await.unwrap();
+	}
+	let order = async || yard.category_order().await.unwrap().join(" ");
+	assert_eq!(order().await, "a b C");
+	yard.move_category("C", "a").await.unwrap();
+	assert_eq!(order().await, "C a b");
+	yard.move_category("C", "").await.unwrap();
+	yard.move_category("b", "a").await.unwrap();
+	yard.move_category("b", "b").await.unwrap();
+	assert_eq!(order().await, "b a C");
+	// A new one comes last, a new name keeps its place, and a deleted one leaves it.
+	yard.set_members("A new one", &[]).await.unwrap();
+	yard.rename_category("a", "zoo").await.unwrap();
+	yard.rename_category("zoo", "zoo").await.unwrap();
+	assert_eq!(order().await, "b zoo C A new one");
+	yard.delete_category("b").await.unwrap();
+	yard.set_members("b", &[]).await.unwrap();
+	assert_eq!(order().await, "zoo C A new one b");
+	refusal(yard.move_category("gone", "C").await);
+	refusal(yard.move_category("C", "gone").await);
+}
+
+#[tokio::test]
 async fn a_line_goes_the_way_somebody_chose_and_leaves_the_others() {
 	let (yard, _alone) = setup().await;
 	yard.create("c", "keyC", "").await.unwrap();

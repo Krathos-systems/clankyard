@@ -56,11 +56,19 @@ function markUnread() {
 function dress(region) {
 	pick(region);
 	tell(region);
-	let last;
+	const line = (li, d) => li.before(Object.assign(document.createElement("li"), { className: "day", textContent: d }));
+	let last, talk, inner;
 	for (const li of all("li[data-id]", region)) {
-		const d = day(new Date(parseInt(li.dataset.id)));
-		if (d !== last) li.before(Object.assign(document.createElement("li"), { className: "day", textContent: d }));
-		last = d;
+		const d = day(new Date(parseInt(li.dataset.id))), own = li.closest(".talk");
+		// A folded conversation counts as one, with the day it began. Its later days are inside.
+		if (own && own === talk) {
+			if (d !== inner) line(li, d);
+			inner = d;
+			continue;
+		}
+		if (d !== last) line(own ? own.parentElement : li, d);
+		last = inner = d;
+		talk = own;
 	}
 }
 
@@ -132,6 +140,8 @@ function swap(region, html) {
 	const focused = region.contains(document.activeElement) && document.activeElement !== region ? keyOf(document.activeElement) : null;
 	const ids = new Set(all("li[data-id]", region).map((li) => li.dataset.id));
 	const open = new Set(all("details[open]", region).map((d) => d.dataset.step));
+	// By what is in it: its first message changes when older ones leave the page.
+	const talks = new Set(all(".talk[open] li[data-id]", region).map((li) => li.dataset.id));
 	const [top, follow] = [region.scrollTop, region === thread && atEnd()];
 	const edge = region.getBoundingClientRect().top;
 	// Where each message in view or below it is. The first one that is still there afterwards keeps its place.
@@ -140,14 +150,14 @@ function swap(region, html) {
 	region.innerHTML = html;
 	sent.set(region, html);
 	for (const d of all(".turn", region)) if (open.has(d.dataset.step)) fill(d);
-	for (const d of all("[data-step]", region)) d.open = open.has(d.dataset.step);
+	for (const d of all("[data-step]", region)) d.open = open.has(d.dataset.step) || (d.matches(".talk") && all("li[data-id]", d).some((li) => talks.has(li.dataset.id)));
 	dress(region);
 	region.scrollTop = top;
 	if (region.id === "site") arrange();
 	if (region === thread) {
 		const added = all("li[data-id]", region).filter((li) => !ids.has(li.dataset.id));
 		for (const li of added) li.classList.add("new");
-		const others = added.filter((li) => !li.matches(".mine"));
+		const others = added.filter((li) => !li.matches(".mine") && !li.closest(".talk:not([open])"));
 		if (others.length) say(others.length === 1 ? `New message from ${others[0].dataset.from}` : `${others.length} new messages, the last from ${others.at(-1).dataset.from}`);
 		if (follow) newest();
 		else {
@@ -165,7 +175,7 @@ document.addEventListener("selectionchange", () => { selectedAt = Date.now(); })
 /** Somebody is copying something in there. Not forever: a selection is easily forgotten. */
 const inUse = (region) => {
 	if (region.id === "site") return held.size > 0;
-	if (region.id === "list" && dragged) return true;
+	if (region.id === "list" && (dragged || carried)) return true;
 	const s = getSelection();
 	return !s.isCollapsed && region.contains(s.anchorNode) && Date.now() - selectedAt < 6e4;
 };
@@ -299,6 +309,7 @@ function renew(next, own) {
 		all("details", fresh).forEach((d, i) => { d.open ||= open[i] ?? false; });
 		old.replaceWith(fresh);
 		tell(fresh);
+		dressSettings();
 		if (at) all("a,button", fresh).find((e) => keyOf(e) === at)?.focus({ preventScroll: true });
 	}
 	const title = $("[data-title]", next)?.dataset.title, box = opened();
@@ -509,6 +520,200 @@ list?.addEventListener("drop", async (e) => {
 	if (group !== from) await regroup(name, group);
 });
 document.addEventListener("dragend", () => { if (dragged) endDrag(); });
+
+/* What can be dragged to another place among its like: categories in the list, and the boxes of the settings. */
+
+let carried = null;
+/** `item` has the place, `handle` is what somebody takes it by. `done` gets what moved, the item it was dropped on, and whether it goes after that. */
+function sortable(root, item, handle, done) {
+	const end = () => {
+		carried = null;
+		for (const e of all(".before,.after", root)) e.classList.remove("before", "after");
+	};
+	root.addEventListener("dragstart", (e) => {
+		const from = e.target.closest?.(handle)?.closest(item);
+		if (!from) return;
+		carried = { from, done };
+		e.dataTransfer.effectAllowed = "move";
+		e.dataTransfer.setData("text/plain", "");
+	});
+	const over = (e) => carried?.done === done && e.target.closest?.(item);
+	const after = (to, e) => { const { top, height } = to.getBoundingClientRect(); return e.clientY > top + height / 2; };
+	root.addEventListener("dragover", (e) => {
+		const to = over(e);
+		for (const o of all(".before,.after", root)) if (o !== to) o.classList.remove("before", "after");
+		if (!to) return;
+		e.preventDefault();
+		to.classList.toggle("after", after(to, e));
+		to.classList.toggle("before", !after(to, e));
+	});
+	root.addEventListener("drop", (e) => {
+		const to = over(e);
+		if (!to) return;
+		e.preventDefault();
+		const { from } = carried, later = after(to, e);
+		end();
+		if (to !== from) done(from, to, later);
+	});
+	root.addEventListener("dragend", () => { if (carried?.done === done) end(); });
+}
+// The order is the same for every administrator, so the relay keeps it.
+if (list && $(".category", list)) sortable(list, "section[data-group]:not([data-group=''])", ".category", async (from, to, later) => {
+	const category = from.dataset.group, before = (later ? to.nextElementSibling?.dataset.group : to.dataset.group) ?? "";
+	if (before === category) return;
+	const why = await fetch("/category/move", { method: "POST", body: new URLSearchParams({ category, before }), redirect: "manual", signal: AbortSignal.timeout(3e4) }).then(failed, () => UNSURE);
+	if (why) return alert(why);
+	say(`${category} moved`);
+	await hurry();
+});
+
+/** How this browser likes the boxes of an agent's settings: in which order, and which are shut. A session has no harness, so that is in here anyway. */
+const liked = { order: ["people", "harness", "instructions", "aegis", "git", "machine", "reset"].map((id) => `set-${id}`), shut: [], ...JSON.parse(localStorage.getItem("boxes") ?? "{}") };
+const keepBoxes = () => localStorage.setItem("boxes", JSON.stringify(liked));
+const BOX = "aside#settings>.part.box";
+function shutBox(part, shut) {
+	part.classList.toggle("shut", shut);
+	$("h3>button", part).ariaExpanded = String(!shut);
+}
+/** Every box gets its button, its place and whether it is shut. Again after each new one. */
+function boxes() {
+	const parts = all(BOX);
+	for (const part of parts) {
+		const h3 = $("h3", part);
+		if ($("button", h3)) continue;
+		const button = Object.assign(document.createElement("button"), { type: "button", title: "Drag to move, or Alt with the up and down arrows" });
+		button.append(...h3.childNodes);
+		h3.append(button);
+		h3.draggable = true;
+		shutBox(part, liked.shut.includes(part.id));
+	}
+	const at = (part) => { const i = liked.order.indexOf(part.id); return i < 0 ? 1e3 : i; };
+	const sorted = [...parts].sort((a, b) => at(a) - at(b));
+	// Not for nothing: what moves loses the focus.
+	if (sorted.some((part, i) => part !== parts[i])) parts[0].parentElement.append(...sorted);
+}
+function moveBox(from, to, later) {
+	const ids = all(BOX).map((part) => part.id).filter((id) => id !== from.id);
+	ids.splice(ids.indexOf(to.id) + later, 0, from.id);
+	// What is not on this page keeps its place.
+	const next = ids.values();
+	liked.order = [...new Set([...liked.order, ...ids])].map((id) => (ids.includes(id) ? next.next().value : id));
+	keepBoxes();
+	boxes();
+	say(`${$("h3", from).textContent} is now number ${ids.indexOf(from.id) + 1}`);
+}
+sortable(document, BOX, `${BOX}>h3`, moveBox);
+document.addEventListener("click", (e) => {
+	const part = e.target.closest(`${BOX}>h3>button`)?.closest(BOX);
+	if (!part) return;
+	const shut = !part.matches(".shut");
+	shutBox(part, shut);
+	liked.shut = liked.shut.filter((id) => id !== part.id).concat(shut ? part.id : []);
+	keepBoxes();
+});
+document.addEventListener("keydown", (e) => {
+	const part = e.altKey && ["ArrowUp", "ArrowDown"].includes(e.key) && e.target.closest(`${BOX}>h3>button`)?.closest(BOX);
+	if (!part) return;
+	e.preventDefault();
+	const later = e.key === "ArrowDown", to = all(BOX)[all(BOX).indexOf(part) + (later ? 1 : -1)];
+	if (!to) return;
+	moveBox(part, to, later);
+	$("h3>button", part).focus();
+});
+
+/* The files that an agent reads. The settings have their names; the texts come from the page that has everything, once. */
+
+const views = JSON.parse(localStorage.getItem("views") ?? "{}");
+function viewAs(change) {
+	Object.assign(views, change);
+	localStorage.setItem("views", JSON.stringify(views));
+	document.body.classList.toggle("raw", !!views.raw);
+	document.body.classList.toggle("nowrap", !!views.nowrap);
+	for (const b of all("[data-view]")) b.ariaPressed = String(b.dataset.view === "wrap" ? !views.nowrap : (b.dataset.view === "raw") === !!views.raw);
+}
+/** Puts the buttons above the text of a file. */
+function viewer(file) {
+	const bar = Object.assign(document.createElement("div"), { className: "views" });
+	const button = (view, label) => Object.assign(bar.appendChild(document.createElement("button")), { type: "button", textContent: label }).dataset.view = view;
+	if ($(":scope>.text", file)) { button("preview", "Preview"); button("raw", "Markdown"); }
+	button("wrap", "Wrap");
+	file.prepend(bar);
+}
+document.addEventListener("click", (e) => {
+	const view = e.target.closest("[data-view]")?.dataset.view;
+	if (!view) return;
+	viewAs(view === "wrap" ? { nowrap: !views.nowrap } : { raw: view === "raw" });
+	mark();
+});
+const texts = new Map();
+/** Every file of this agent by its path, or undefined when the relay does not answer. */
+function textsOf(files) {
+	const { files: href, at } = files.dataset, key = `${href} ${at}`;
+	if (!texts.has(key)) {
+		texts.clear();
+		texts.set(key, fetch(href, { signal: AbortSignal.timeout(3e4) }).then(async (r) => {
+			if (!r.ok || r.redirected) throw 0;
+			return new Map(all(".file", parse(await r.text())).map((f) => [f.dataset.file, f]));
+		}).catch(() => { texts.delete(key); }));
+	}
+	return texts.get(key);
+}
+// Capture: this event does not bubble.
+document.addEventListener("toggle", async (e) => {
+	const doc = e.target;
+	if (!doc.open || !doc.matches(".files .doc")) return;
+	const link = $(":scope>div>a", doc);
+	if (link) {
+		link.ariaBusy = "true";
+		const file = (await textsOf(doc.closest(".files")))?.get(doc.dataset.file)?.cloneNode(true);
+		link.ariaBusy = null;
+		if (!file || !link.isConnected) return; // the link stays
+		viewer(file);
+		link.replaceWith(file);
+		viewAs();
+	}
+	mark();
+}, true);
+const wanted = (text) => new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+/** Marks what somebody searches in the files that are open, without a change to them. */
+function mark() {
+	const ranges = [];
+	for (const files of all(".files")) {
+		const text = $("input[type=search]", files).value.trim();
+		if (text) for (const box of all(".doc[open]:not([hidden]) .file>:is(.text,pre)", files)) {
+			if (!box.offsetHeight) continue;
+			const walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT), first = ranges.length;
+			for (let node; (node = walk.nextNode());) for (const hit of node.data.matchAll(wanted(text))) {
+				const range = new Range();
+				range.setStart(node, hit.index);
+				range.setEnd(node, hit.index + hit[0].length);
+				ranges.push(range);
+			}
+			if (ranges[first]) box.scrollTop += ranges[first].getBoundingClientRect().top - box.getBoundingClientRect().top - box.clientHeight / 3;
+		}
+	}
+	// Older browsers only filter.
+	if (window.Highlight) CSS.highlights.set("found", new Highlight(...ranges));
+}
+document.addEventListener("input", async (e) => {
+	const files = e.target.matches("[type=search]") && e.target.closest(".files");
+	if (!files) return;
+	const found = e.target.value.trim() && (await textsOf(files)), text = e.target.value.trim(), docs = all(".doc", files);
+	for (const doc of docs) {
+		const file = found && found.get(doc.dataset.file), inside = file && $(":scope>pre", file).textContent;
+		doc.hidden = !!text && !wanted(text).test(`${doc.dataset.file}\n${$("summary", doc).textContent}\n${inside || ""}`);
+	}
+	$(".none", files).hidden = docs.some((d) => !d.hidden);
+	mark();
+});
+/** What needs the script, in settings that are new on the page. */
+function dressSettings() {
+	boxes();
+	for (const input of all(".files>input")) input.hidden = false;
+}
+for (const file of all(".reads .file")) viewer(file);
+viewAs();
+dressSettings();
 
 /* The message box */
 
@@ -837,8 +1042,10 @@ async function openPart(link) {
 	document.body.classList.add("docked");
 	cover();
 	tell(box);
+	dressSettings();
 	box.focus({ preventScroll: true });
-	if (at) $(`#${at}`, box)?.scrollIntoView();
+	const part = at && $(`#${at}`, box);
+	if (part) { shutBox(part, false); part.scrollIntoView(); }
 	const whole = fitted || away;
 	whole ? fit() : draw();
 	const card = $(".card.open,.frame.open", canvas);

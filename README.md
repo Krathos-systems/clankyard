@@ -272,7 +272,7 @@ After that:
 - **Change a role in Aegis, and every agent with that role follows.** They look for news before a message, at most every 5 minutes, or at once with **Sync instructions**.
 - **Its MCP servers appear in the agent's settings**, each with a switch. They start off.
 - **Its list of repositories** is what you choose from when you give an agent git.
-- **An agent can manage the others.** With **Access to Aegis**, one agent can hand out roles and rewrite instructions. Anyone who may message it can then have it do that, so choose with care.
+- **An agent can manage the others.** A new Aegis account can only read. Set **Access to Aegis** to **Can edit**, and that agent can rewrite instructions. Anyone who may message it can then have it do that, so choose with care.
 
 Aegis does not decide who may message whom; you do, in ClankYard. Its permission rules and hooks are not used here: the container's own rules win. The relay keeps the Aegis token,
 so whoever takes over the relay can also change what Aegis gives out. Aegis must be v2.14.18 or newer, and each agent's account takes a seat there.

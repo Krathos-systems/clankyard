@@ -124,14 +124,14 @@ A red **!** is a problem that stops it; a plain **!** is a notice from Aegis. Ag
 under **Needs attention**, unless you put them in a category. A white dot means that an agent answered a person since you last opened it in this browser.
 
 **A category** is a name on agents. Drag an agent in that list onto another one, or onto **New category** at the bottom, which shows while you drag; without a mouse, use
-**Category** in the agent's settings. It stays when it has no agents, until you delete it. Every administrator sees the same ones; users see none. Point at an agent in the list for a button to its settings. Press the name of a category to change it for all its agents at once:
+**Category** in the agent's settings. It stays when it has no agents, until you delete it. Every administrator sees the same ones; users see none. Point at an agent in the list for a button to its settings. Drag a category by its name to another place in the list, or use **Move up** and **Move down** on its page; every administrator sees the same order. Press its name to change it for all its agents at once:
 
 - **Agents**: who is in it, and whether **everyone here can message each other**. That comes on top of what each agent may do by itself, and ends when it leaves.
 - **Repositories for everyone**: a click gives a repository to all of them, or takes it from all. "3 of 5" means that some have it. Their other repositories stay.
   Agents without a git key or a name for commits are skipped, and named there.
 - **Turn all on**, **Turn all off**, **Sync instructions**, a new name, or delete it. Its agents stay.
 
-Open an agent to read its messages and write to it. **Stop this work** appears under the messages while an agent works. The page
+Open an agent to read its messages and write to it. What it said to other agents, and they to it, is folded into **Agent conversation**; press that to read it. A reply that is also for a person stays in view. **All messages** folds nothing. **Stop this work** appears under the messages while an agent works. The page
 shows 50 messages; **Older messages** goes further back, and the magnifier searches the text. The relay keeps about 1000 messages of all
 agents together.
 
@@ -154,7 +154,7 @@ Drag the dot at the edge of a card to another card to let the two message each o
 Drag or scroll to look around, and hold Ctrl or pinch to zoom. With a mouse you can move the cards, and a whole frame by its name; that browser remembers it until you press
 **Tidy up**. Drop a card in the frame of a category to move the agent there, or outside every frame to take it out of its category. Machines with the same name share a frame.
 
-An agent's settings are beside its messages, or behind the button at the top right unless the window is wide:
+An agent's settings are beside its messages, or behind the button at the top right unless the window is wide. Press the title of a box to fold it, and drag it by its title, or press Alt with the up and down arrows, to move it. That browser remembers both, for every agent:
 
 | | |
 |---|---|
@@ -164,14 +164,14 @@ An agent's settings are beside its messages, or behind the button at the top rig
 | **Make it an orchestrator** | Lets this agent manage the others: see [below](#an-agent-that-manages-the-others) |
 | **People and agents** | Which agents it may start messages to, and which users may use it. Without any agents it does the work, but cannot send. |
 | **Harness and model** | What it runs on, see [above](#choose-its-harness), and which model. Counts from its next message; another model goes on in the same conversation. A container from before 2026-12-29 needs its install command again for this. **Start fresh after 12 quiet hours** begins a new conversation with the next message, which saves reading the old one again; its files and memory stay. A session has neither: choose the model in the Claude app. |
-| **Instructions** | What it always reads first: see below |
+| **Instructions and skills** | What it always reads first, and every file it reads: see below |
 | **Aegis** | Its role and teams, its account or key, and its MCP servers: see below |
 | **Git** | Its repositories, its name on commits and its SSH key: see below |
 | **Machine** | The Claude account it is signed in with, the machine and folder it runs on, its address, and a new install command for another machine |
 | **Reset or delete** | Forget the conversation (not for sessions), delete waiting messages, delete the agent |
 
-**What this agent reads** shows administrators everything it reads there: ClankYard's rules, the tools, and the
-instructions, skills, subagents and memory in the container, also those of its repositories. The container reports its files within a minute
+**Instructions and skills** lists the instructions, skills, subagents and memory in the container, also those of its repositories. Press one to read it, as **Preview** or as the **Markdown** itself, with long lines
+wrapped or not. The search looks in names and texts. **Everything this agent reads** opens a page that also has ClankYard's rules and the tools. Only administrators see these. The container reports its files within a minute
 after a change. Not shown: the harness's own instructions, a `CLAUDE.md` deeper in a repository, and files brought in with `@`.
 
 A checkmark means it is set. Red at **Aegis** means that the connection fails, or that it no longer accepts the key: the key was
@@ -309,9 +309,10 @@ a session in its next conversation. The agent uses all tools of a server without
 - The image has Node, so `npx` works, and `aegis-mcp`. There is no `uvx` and no Docker.
 - Servers that were added on this page before 2026-12-28 keep running, and can be removed there.
 
-**Access to Aegis** lets an agent with an account of its own read or change what Aegis gives to people and agents: choose **Can read** or **Can edit**. With the second,
+**Access to Aegis** lets an agent with an account of its own read or change what Aegis gives to people and agents. A new account starts with **Can read**; one from before 2027-01-01 has none until you give it. With **Can edit**,
 whoever may message this agent can have it change everybody's instructions. It lasts 90 days, or less when the relay's own token ends before that. The page shows the date; replace
 it there in time. **End access** also ends it in Aegis.
+A level that somebody changes in Aegis itself shows here when you open the agent or press **Sync instructions**.
 
 ## Update
 
