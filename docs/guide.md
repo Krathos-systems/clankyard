@@ -297,7 +297,26 @@ The new agents then need [one command](#several-at-once) on the machine that wil
 It also gives them git repositories and takes those away, out of the ones that Aegis lists or that some agent already has. A new address you add yourself, once, for any agent. And it switches their MCP servers on and off.
 Two things follow from that. An agent on the shared key gets that key with its first repository. And a repository's own MCP server runs whatever somebody pushes there.
 
-It cannot change itself, make or delete agents, or reach keys, logins, users and install commands. Instructions that Aegis writes, it cannot change either.
+### Teams from a template
+
+It can also start a whole team from a [template](#copy-an-agent-or-keep-it-as-a-template), on agents that you already installed. Two things you decide first:
+
+- **Which agents are free.** Switch on **Available for other work** in an agent's settings, or press **Make all available** on a category's page. Only those are used, and only while they are online and idle.
+- **Which templates it may use.** Open the template and press **Let orchestrators use it**.
+
+Then ask it: "start the web team for the new shop". The agents keep their own names, and get the description, instructions, keys, repositories, MCP servers and role of the template. It tells you who became whom.
+An agent gets a part only if its container has that harness, with a login for it. If there are too few, nothing changes.
+An orchestrator in the template becomes an ordinary agent, and a template with a session you can only use yourself.
+
+**What they had before is replaced**: instructions, keys, repositories, waiting messages and todos, who it is shared with, and the account in Aegis that ClankYard made. They start a new conversation without the old memory.
+Clones with work that is not pushed, loose files, old conversations and memory are not deleted. They are set aside in the container, in `/work/.earlier` and `~/.earlier`. A shared folder and the logins stay as they are.
+
+When the work is done, it releases the team and the agents are free again. You can do both yourself: **Use free agents** on the template's page, and **Release the team** on the category's.
+To keep an agent as it is now, switch **Available for other work** off.
+
+### What it cannot do
+
+It cannot change itself, make or delete agents, or see keys, logins, users and install commands. A template that you let it use does give its keys to the agents it is put on. Instructions that Aegis writes, it cannot change either.
 Whoever may message an orchestrator can ask it for all this, so choose with care whom you share it with and which agents may message it. The relay's log says what it changed.
 A session gets the tools after **Sync instructions**.
 

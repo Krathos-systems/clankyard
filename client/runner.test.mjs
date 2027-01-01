@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { harnesses, outcome, prepare, steps } from "./harnesses.mjs";
-import { account, checkServer, cleanFolder, context, delivered, fill, putInstructions, remoteConfig, run, setUpGit } from "./runner.mjs";
+import { account, checkServer, cleanFolder, context, delivered, fill, putInstructions, remoteConfig, run, setAside, setUpGit } from "./runner.mjs";
 
 test("a turn's outcome", () => {
 	assert.deepEqual(outcome({ code: 0, stdout: '{"type":"system"}\n{"type":"result","result":"hi"}\n', stderr: "" }), { result: "hi" });
@@ -574,4 +574,35 @@ test("instructions from the page move with the harness, and what somebody else w
 	writeFileSync(codex, "the agent changed it");
 	last = putInstructions(home, "codex", "", last);
 	assert.deepEqual([read(codex), read(`${codex}.bak`)], [undefined, "the agent changed it"]);
+});
+
+test("an agent that gets other work begins clean, and nothing that is nowhere else is lost", async (t) => {
+	const home = mkdtempSync(`${tmpdir()}/clankyard-`), work = `${home}/w`, before = process.env.HOME;
+	process.env.HOME = home;
+	t.after(() => {
+		process.env.HOME = before;
+		rmSync(home, { recursive: true });
+	});
+	const server = `${home}/server.git`, git = (...args) => run("git", ["-c", "user.name=A", "-c", "user.email=a@example.com", ...args]);
+	await git("init", "-q", "--bare", server);
+	await git("clone", "-q", server, `${home}/first`);
+	await git("-C", `${home}/first`, "commit", "-q", "--allow-empty", "-m", "x");
+	await git("-C", `${home}/first`, "push", "-q", "origin", "HEAD");
+	for (const name of ["acme/done", "acme/busy"]) await git("clone", "-q", server, `${work}/${name}`);
+	for (const [file, text] of Object.entries({
+		"w/acme/busy/new.txt": "mine", "w/acme/busy/CLAUDE.md": "x", "w/notes.md": "loose", "w/project/real.txt": "the owner's", ".claude/projects/-work/memory/MEMORY.md": "old team",
+		".claude/CLAUDE.md": "old role", ".claude/skills/a/SKILL.md": "s", ".claude/.credentials.json": "login", ".codex/AGENTS.md": "old", ".clankyard/codex/auth.json": "login", ".config/aegis.json": "key",
+		".claude.json": '{"oauthAccount":1,"mcpServers":{"old":{}}}',
+	})) {
+		mkdirSync(`${home}/${file}`.replace(/\/[^/]*$/, ""), { recursive: true });
+		writeFileSync(`${home}/${file}`, text);
+	}
+	await setAside(home, work, 1);
+	const there = (...files) => files.map((f) => existsSync(`${home}/${f}`));
+	assert.deepEqual(there("w/acme", "w/notes.md", ".claude/projects", ".claude/CLAUDE.md", ".claude/skills", ".codex/AGENTS.md", ".config/aegis.json", "w/.earlier/1/all/files/acme/done"), Array(8).fill(false));
+	assert.deepEqual(there("w/project/real.txt", ".claude/.credentials.json", ".clankyard/codex/auth.json", "w/.earlier/1/all/files/acme/busy/new.txt", "w/.earlier/1/all/files/notes.md", ".earlier/1/.claude/projects/-work/memory/MEMORY.md"), Array(6).fill(true));
+	assert.deepEqual(JSON.parse(readFileSync(`${home}/.claude.json`, "utf8")), { oauthAccount: 1 });
+	assert.deepEqual(context(home, work).files, [], "the next team reads none of it");
+	await setAside(home, work, 2);
+	assert.ok(existsSync(`${work}/.earlier/1/all/files/notes.md`), "again changes nothing");
 });

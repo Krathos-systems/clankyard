@@ -871,6 +871,9 @@ pub fn category(view: &View, aegis: &Aegis, hosts: &[String], just: &str) -> any
 					@if on > 0 { (button("off", "", Some(format!("Turn all agents in {name} off? What they are doing stops now. Those messages and new ones wait until you turn them on.")), html! { (icon(POWER)) "Turn all off" })) }
 					@if synced > 0 { (button("sync", "", Some(format!("Sync the instructions of {synced} agents? They go one after another, 15 seconds apart. Sessions restart.")), html! { (icon(SYNC)) "Sync instructions" })) }
 					@if count > 0 { a.button href=(crate::templates::path_of("category", name)) { (icon(COPY)) "Copy or save as template" } }
+					@let lent = members.iter().filter(|a| !a.lent.is_empty()).count();
+					@if lent > 0 { (button("release", "", Some(format!("Release {lent} agents from {name}? They lose its instructions, keys and repositories, and are free for other work. Clones with work that is not pushed are set aside in their containers.")), html! { (icon(RETURN)) "Release the team" })) }
+					@else if members.iter().any(|a| !a.spare && !a.session && !a.orchestrator) { (button("spare", "", Some(format!("Make the agents in {name} available? Orchestrators may then put a template on them, which replaces what they have now: instructions, keys, repositories and account in Aegis.")), html! { (icon(CHECK)) "Make all available" })) }
 					@let new: Vec<_> = members.iter().filter(|a| a.is_new()).map(|a| &a.name).collect();
 					@if !new.is_empty() { a.button href=(crate::start::swarm_path(new.iter().copied())) { (icon(SERVERS)) "Install " (new.len()) " together" } }
 				}
@@ -1430,6 +1433,14 @@ fn settings(a: &Agent, view: &View, endpoints: &[String], aegis: &Aegis, more: &
 				(post(a, "demote", "", None, html! { "Make it a normal agent" }))
 			} @else {
 				(post(a, "promote", "", Some(format!("Make {name} an orchestrator? It can then message every agent, change their instructions, give them repositories and MCP servers, and turn them off. Whoever may message {name} can ask it to.")), html! { (icon(CROWN)) "Make it an orchestrator" }))
+			}
+			@if !a.session && !a.orchestrator {
+				(at_once(&on_agent(a, "spare"), "", just, html! {
+					div.rows { label { span { b { "Available for other work" }
+						@if a.lent.is_empty() { "An orchestrator may put a template on it. What it has now is then replaced: its instructions, keys, repositories and account in Aegis." }
+						@else { "It works from the template " (a.lent) ". Switch this off to keep it so." }
+					} input.switch type="checkbox" name="spare" value="1" checked[a.spare]; } }
+				}))
 			}
 			@if a.off { p { "Off: it does nothing, and its messages wait." } }
 				p.synced { (instructions(a)) }

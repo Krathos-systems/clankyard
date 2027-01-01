@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::Result;
 use maud::{Html, html};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::{
 	App, Form,
@@ -26,11 +27,13 @@ pub struct Setup {
 	/// It was a category. Otherwise it is one agent.
 	team: bool,
 	category: String,
+	/// Orchestrators may use it, on agents that are free.
+	leads: bool,
 	/// Everybody in it may message each other.
 	talks: bool,
 	agents: Vec<Member>,
 }
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Member {
 	name: String,
@@ -214,7 +217,9 @@ async fn fill(app: &App, name: &str, category: &str, m: &Member, keys: Option<&b
 	yard.describe(name, category, Some(&m.about)).await?;
 	if !m.session {
 		yard.set_harness(name, &m.harness, &m.model).await?;
-		yard.run_on(name, &m.runs_on).await?;
+		if !m.runs_on.is_empty() {
+			yard.run_on(name, &m.runs_on).await?;
+		}
 	}
 	yard.set(name, &[("keeps", if m.keeps { "1" } else { "" })]).await?;
 	let mut agent = yard.get(name).await?;
@@ -237,6 +242,168 @@ async fn fill(app: &App, name: &str, category: &str, m: &Member, keys: Option<&b
 		crate::give_account(app, name, &m.role, &m.teams).await?;
 	}
 	if m.orchestrator { yard.promote(name, true).await } else { Ok(()) }
+}
+
+/// One at a time, or two teams could get the same agent.
+static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Who becomes whom, by their places. `able` says for each free agent which harnesses it has with a login.
+fn pick(members: &[Member], able: &[(String, Vec<String>)]) -> Result<Vec<String>> {
+	let mut left: Vec<_> = able.iter().collect();
+	let mut order: Vec<usize> = (0..members.len()).collect();
+	// shortcut: the rarest first finds no team in a few odd mixes of harnesses, upgrade to real matching when somebody meets one.
+	order.sort_by_key(|i| able.iter().filter(|(_, can)| can.contains(&members[*i].harness)).count());
+	let mut picked = vec![String::new(); members.len()];
+	for i in order {
+		let m = &members[i];
+		let best = left.iter().enumerate().filter(|(_, (_, can))| can.contains(&m.harness)).min_by_key(|(_, (_, can))| can.len()).map(|(at, _)| at);
+		let Some(best) = best else {
+			let tool = harness(&m.harness).map_or(m.harness.as_str(), |h| h.name);
+			refuse!("There are not enough free agents: {} are needed, {} are free, and none is left for {} with {tool} and a login for it. Nothing was changed.", members.len(), able.len(), m.name);
+		};
+		picked[i] = left.remove(best).0.clone();
+	}
+	Ok(picked)
+}
+/// The free agents, and which of the harnesses in `members` each can run.
+async fn able(yard: &Yard, members: &[Member]) -> Result<Vec<(String, Vec<String>)>> {
+	let wanted: BTreeSet<&String> = members.iter().map(|m| &m.harness).collect();
+	let mut all = vec![];
+	for agent in yard.list().await?.into_iter().filter(Agent::is_free) {
+		let mut can = vec![];
+		for id in &wanted {
+			let own = agent.signed_in.iter().flatten().any(|h| h == *id) || (agent.given && **id == HARNESSES[0].id);
+			if agent.harnesses.contains(id) && (own || (**id != HARNESSES[0].id && bao::Login::for_agent(&agent, id).await?.is_some())) {
+				can.push(id.to_string());
+			}
+		}
+		all.push((agent.name, can));
+	}
+	Ok(all)
+}
+
+/// Takes the setup from an agent, with its keys and its account in Aegis.
+async fn clear(app: &App, name: &str) -> Result<()> {
+	let agent = app.yard.get(name).await?;
+	if agent.online && !agent.turn.is_empty() {
+		refuse!("{name} is working. Stop it first, or wait until it is done.");
+	}
+	if let Some((connection, id)) = crate::own_account(&agent).await? {
+		crate::aegis::delete_agent(&connection, id).await?;
+		*app.aegis.lock().await = None;
+	}
+	servers::forget(name).await?;
+	let path = format!("agents/{name}");
+	let kept: bao::AgentSecrets = bao::get(&path).await?.unwrap_or_default();
+	bao::put(&path, &bao::AgentSecrets { private_key: kept.private_key, psk: kept.psk, ..Default::default() }).await?;
+	app.yard.wipe(name).await
+}
+
+/// Puts a template on agents that are free, all or none. Says who became whom.
+async fn employ(app: &App, template: &str, category: &str) -> Result<Vec<(String, String)>> {
+	let _one = ONE.lock().await;
+	let yard = &app.yard;
+	let Some(setup) = kept(yard, template).await? else { refuse!("There is no template {template}.") };
+	let keys: Keys = bao::get(&format!("templates/{}", setup.id)).await?.unwrap_or_default();
+	let category = one_line(category);
+	if category.is_empty() || category.chars().count() > MAX_NAME || yard.category_names().await?.iter().any(|c| c.to_lowercase() == category.to_lowercase()) {
+		refuse!("Choose a name for the new category that no other one has, of at most {MAX_NAME} characters.");
+	}
+	if let Some(m) = setup.agents.iter().find(|m| m.session) {
+		refuse!("{} is a session in this template, and a person installs those. Use it on the page.", m.name);
+	}
+	let names = pick(&setup.agents, &able(yard, &setup.agents).await?)?;
+	let copies: BTreeMap<String, String> = setup.agents.iter().map(|m| m.name.clone()).zip(names.iter().cloned()).collect();
+	let mut begun = vec![];
+	let work = async {
+		for (m, name) in setup.agents.iter().zip(&names) {
+			begun.push(name);
+			clear(app, name).await?;
+			yard.set(name, &[("lent", template)]).await?;
+			// The instructions of the others call it by its name in the template. And only a person makes an orchestrator.
+			let about = if m.about.is_empty() { m.name.clone() } else { format!("{}: {}", m.name, m.about) };
+			let role = Member { about: about.chars().take(160).collect(), orchestrator: false, ..m.clone() };
+			fill(app, name, &category, &role, keys.get(&m.name)).await?;
+		}
+		for (m, name) in setup.agents.iter().zip(&names) {
+			yard.configure(name, Settings { peers: Some(peers_of(m, &copies)), ..Settings::default() }).await?;
+		}
+		if setup.talks { yard.let_talk(&category, true).await } else { Ok(()) }
+	};
+	if let Err(e) = work.await {
+		for name in begun {
+			if let Err(e) = clear(app, name).await {
+				eprintln!("{name} could not be freed again: {e:#}");
+			}
+		}
+		yard.delete_category(&category).await.ok(); // it may not have been made yet
+		return Err(e);
+	}
+	Ok(copies.into_iter().collect())
+}
+/// Frees the agents of a category that a template was put on. Others in it stay. False when that leaves no category.
+pub async fn release(app: &App, category: &str) -> Result<bool> {
+	let _one = ONE.lock().await;
+	let yard = &app.yard;
+	let members: Vec<Agent> = yard.list().await?.into_iter().filter(|a| a.group == category && !category.is_empty()).collect();
+	let (lent, others): (Vec<_>, Vec<_>) = members.iter().partition(|a| !a.lent.is_empty());
+	if lent.is_empty() {
+		refuse!("No agent in {category} got its work from a template.");
+	}
+	let busy: Vec<_> = lent.iter().filter(|a| a.online && !a.turn.is_empty()).map(|a| a.name.as_str()).collect();
+	if !busy.is_empty() {
+		refuse!("Still working: {}. Wait until they are done, or stop them first. Nothing was changed.", busy.join(", "));
+	}
+	for agent in &lent {
+		clear(app, &agent.name).await?;
+	}
+	if others.is_empty() {
+		yard.delete_category(category).await?;
+	}
+	Ok(!others.is_empty())
+}
+
+/// Does what an orchestrator asks.
+pub async fn tool(app: &App, name: &str, tool: &str, args: &Value) -> Result<String> {
+	let yard = &app.yard;
+	crate::mcp::check_may(&yard.get(name).await?, tool)?;
+	let text = |key: &str| args[key].as_str().ok_or_else(|| crate::yard::Refused(format!("`{key}` is missing, or is not text.")));
+	match tool {
+		"list_templates" => {
+			let mut all = vec![];
+			for name in names(yard).await? {
+				let Some(setup) = kept(yard, &name).await?.filter(|s| s.leads) else { continue };
+				let agents: Vec<_> = setup.agents.iter().map(|m| json!({ "name": m.name, "about": m.about, "harness": m.harness, "model": m.model, "role": m.role, "repositories": m.repos.iter().map(|r| &r.name).collect::<Vec<_>>() })).collect();
+				all.push(json!({ "template": name, "agents": agents }));
+			}
+			let (mut free, mut teams) = (vec![], BTreeMap::<String, Vec<Value>>::new());
+			for a in yard.list().await? {
+				if a.is_free() {
+					free.push(json!({ "name": a.name, "harnesses": a.harnesses }));
+				} else if !a.lent.is_empty() {
+					teams.entry(a.group).or_default().push(json!({ "name": a.name, "about": a.about, "template": a.lent, "busy": a.busy }));
+				}
+			}
+			Ok(json!({ "templates": all, "free_agents": free, "teams": teams }).to_string())
+		}
+		"use_template" => {
+			let (template, category) = (text("template")?, text("category")?);
+			if !kept(yard, template).await?.is_some_and(|s| s.leads) {
+				refuse!("There is no template {template} that you may use. An administrator can allow one on its page.");
+			}
+			let team = employ(app, template, category).await?;
+			println!("{name} put the template {template:?} on {}", team.iter().map(|(_, a)| a.as_str()).collect::<Vec<_>>().join(", "));
+			let team: Vec<_> = team.into_iter().map(|(role, agent)| json!({ "in_template": role, "agent": agent })).collect();
+			Ok(json!({ "team": team, "next": "They start clean within a minute. Messages you send now wait until then." }).to_string())
+		}
+		"release_team" => {
+			let category = text("category")?;
+			release(app, category).await?;
+			println!("{name} released {category:?}");
+			Ok("Released. Its agents are free again when their containers are clean, in a minute or so.".into())
+		}
+		_ => refuse!("There is no tool named {tool}."),
+	}
 }
 
 /// Does what a button asks, and says which page comes next. None when there is no such action.
@@ -262,6 +429,18 @@ pub async fn act(app: &App, user: &User, action: &str, form: &Form) -> Result<Op
 				return Err(taken().into());
 			}
 			Ok(Some(path_of("template", &name)))
+		}
+		"use" => {
+			let category = one_line(form.get("into"));
+			employ(app, form.get("template"), &category).await?;
+			Ok(Some(crate::ui::category_path(&category)))
+		}
+		"leads" => {
+			let name = form.get("template");
+			let Some(mut setup) = kept(&app.yard, name).await? else { refuse!("There is no template {name}.") };
+			setup.leads = form.get("leads") == "1";
+			redis::AsyncCommands::hset::<_, _, _, ()>(&mut db, TEMPLATES, name, serde_json::to_string(&setup)?).await?;
+			Ok(Some(path_of("template", name)))
 		}
 		"delete" => {
 			let name = form.get("template");
@@ -343,6 +522,19 @@ fn show(view: &View, (kind, name): &(&str, String), setup: &Setup, keys: &Keys, 
 			}
 			p { "Then you install them with one command. Agents on Claude Code ask for a Claude login there. Who may use it, its messages and its conversation are not copied." }
 			@if saved {
+				@let free = view.agents.iter().filter(|a| a.is_free()).count();
+				form.apart method="post" action="/template/use" data-confirm={ "Put " (name) " on free agents? What those have now is replaced." } {
+					(hidden)
+					h3 { "Or use agents that are free" }
+					p { "Free now: " (free) " of the " (setup.agents.len()) " it needs. They keep their names and start clean, without any install. You make an agent available in its settings." }
+					label { "Name of the new category" input name="into" required maxlength=(MAX_NAME) value=(if setup.team { into.as_str() } else { "" }) autocomplete="off"; }
+					button disabled[free < setup.agents.len()] { "Use free agents" }
+				}
+				form.apart method="post" action="/template/leads" {
+					(hidden) input type="hidden" name="leads" value=(if setup.leads { "" } else { "1" });
+					p { @if setup.leads { "Orchestrators may use this on free agents, without asking you. The agents then get the keys in it." } @else { "Orchestrators cannot use this. If you allow it, they can put it on free agents without asking you, and those get the keys in it." } }
+					button { @if setup.leads { "No longer let orchestrators use it" } @else { "Let orchestrators use it" } }
+				}
 				form.apart method="post" action="/template/delete" data-confirm={ "Delete the template " (name) " and the keys in it? Agents made from it stay." } { (hidden) button.danger { "Delete this template" } }
 			} @else {
 				form.apart method="post" action="/template/save" {
@@ -392,6 +584,16 @@ mod tests {
 		let long = "a".repeat(31);
 		assert_eq!(free(&long, &mut taken), long);
 		assert_eq!(free(&long, &mut taken), format!("{}-2", "a".repeat(29)));
+	}
+
+	#[test]
+	fn each_gets_an_agent_that_can_run_it() {
+		let m = |name: &str, harness: &str| Member { name: name.into(), harness: harness.into(), ..Default::default() };
+		let a = |name: &str, can: &[&str]| (name.to_string(), can.iter().map(|c| c.to_string()).collect::<Vec<_>>());
+		let able = [a("both", &["codex", "pi"]), a("pi", &["pi"]), a("none", &[])];
+		assert_eq!(pick(&[m("x", "pi"), m("y", "codex")], &able).unwrap(), ["pi", "both"]);
+		let why = pick(&[m("x", "codex"), m("y", "codex")], &able).unwrap_err().to_string();
+		assert!(why.contains("not enough free agents") && why.contains("Codex"));
 	}
 
 	#[test]

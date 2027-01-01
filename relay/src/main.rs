@@ -89,6 +89,7 @@ async fn poll(app: &App, name: &str, asked: Poll) -> Result<serde_json::Value> {
 	}
 	reply["aegisKeyId"] = agent.aegis_key_id.into();
 	reply["mcpId"] = agent.mcp_id.into();
+	reply["wipeId"] = agent.wipe_id.into();
 	reply["harness"] = agent.harness.into();
 	reply["instructionsId"] = agent.instructions_id.into();
 	// The runner need not wait between two questions.
@@ -97,7 +98,7 @@ async fn poll(app: &App, name: &str, asked: Poll) -> Result<serde_json::Value> {
 	Ok(reply)
 }
 
-async fn agent_request(app: &App, from: IpAddr, method: Method, uri: Uri, body: Bytes) -> Result<Response> {
+async fn agent_request(app: &Arc<App>, from: IpAddr, method: Method, uri: Uri, body: Bytes) -> Result<Response> {
 	let sent = || serde_json::from_slice::<serde_json::Value>(&body).map_err(|e| Refused(format!("That is not good JSON: {e}")));
 	let not_found = || (StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))).into_response();
 	let Some(name) = app.yard.by_ip(&from.to_string()).await? else {
@@ -107,7 +108,17 @@ async fn agent_request(app: &App, from: IpAddr, method: Method, uri: Uri, body: 
 		("POST", "/mcp") => {
 			let request = sent()?;
 			let aegis = if mcp::needs_aegis(&request) { known_aegis_or_wait(app).await? } else { Arc::default() };
-			match mcp::answer(&app.yard, &aegis, &app.git_hosts, &name, &request).await? {
+			let team = match mcp::team_call(&request) {
+				// On its own, so an agent that hangs up leaves no team half made.
+				Some((tool, args)) => {
+					let (app, name) = (app.clone(), name.clone());
+					let done = tokio::spawn(async move { templates::tool(&app, &name, &tool, &args).await }).await?;
+					news();
+					Some(done)
+				}
+				None => None,
+			};
+			match mcp::answer(&app.yard, &aegis, &app.git_hosts, &name, &request, team).await? {
 				Some(answer) => Json(answer).into_response(),
 				None => StatusCode::ACCEPTED.into_response(),
 			}
@@ -341,6 +352,7 @@ async fn act(app: &App, user: &User, name: &str, action: &str, form: &Form) -> R
 		"on" | "off" => yard.turn(name, action == "on").await?,
 		"stop" => yard.stop(name).await?,
 		"promote" | "demote" => yard.promote(name, action == "promote").await?,
+		"spare" => yard.set_spare(name, form.get("spare") == "1").await?,
 		"forget" => yard.forget(name).await?,
 		"reload" => {
 			yard.reload(name).await?;
@@ -451,6 +463,13 @@ async fn act_on_category(app: &App, action: &str, form: &Form) -> Result<Option<
 				yard.turn(member, action == "on").await?;
 			}
 		}
+		"spare" => {
+			for agent in yard.list().await?.iter().filter(|a| a.group == name && !a.session && !a.orchestrator && !a.spare) {
+				yard.set_spare(&agent.name, true).await?;
+			}
+		}
+		"release" if !templates::release(app, name).await? => return Ok(Some(String::new())),
+		"release" => {}
 		"delete" => {
 			yard.delete_category(name).await?;
 			return Ok(Some(String::new()));
@@ -805,7 +824,7 @@ async fn ui_request(app: &Arc<App>, from: IpAddr, method: Method, uri: Uri, head
 			["agents", name, action] if act(app, &user, name, action, &form).await? => {
 				let to = match action {
 					"revoke" => "/".into(),
-					"peers" | "people" | "describe" | "instructions" | "harness" | "account" | "sign-in" | "sign-in-code" | "sign-out" | "fresh" | "context" | "reload" | "forget" | "clear" | "on" | "off" | "promote" | "demote" => format!("/agents/{name}?saved={action}#settings"),
+					"peers" | "people" | "describe" | "instructions" | "harness" | "account" | "sign-in" | "sign-in-code" | "sign-out" | "fresh" | "spare" | "context" | "reload" | "forget" | "clear" | "on" | "off" | "promote" | "demote" => format!("/agents/{name}?saved={action}#settings"),
 					_ if ["aegis", "git", "mcp"].iter().any(|a| action.starts_with(a)) => format!("/agents/{name}?saved={action}#settings"),
 					_ => format!("/agents/{name}"),
 				};
@@ -1064,10 +1083,10 @@ mod tests {
 		}
 		assert!(open(Method::POST, "/account/password") && open(Method::POST, "/account/nick"));
 		assert!(open(Method::POST, "/agents/mine/send") && open(Method::POST, "/agents/mine/stop"));
-		for path in ["/guide", "/template/make", "/template/save", "/template/delete", "/site/sync", "/category/members", "/category/rename", "/category/move", "/category/talk", "/category/repos", "/category/sync", "/category/on", "/category/off", "/category/delete", "/agents/other/send", "/agents/other/stop", "/agents", "/category/add", "/aegis", "/logins/codex", "/logins/codex/remove", "/account/logins/codex", "/account/logins/codex/remove", "/git", "/git/key", "/git/remove", "/people", "/people/ana/password", "/people/ana/remove", "/people/ana/agents", "/people/ana/role"] {
+		for path in ["/guide", "/template/make", "/template/use", "/template/leads", "/category/spare", "/category/release", "/template/save", "/template/delete", "/site/sync", "/category/members", "/category/rename", "/category/move", "/category/talk", "/category/repos", "/category/sync", "/category/on", "/category/off", "/category/delete", "/agents/other/send", "/agents/other/stop", "/agents", "/category/add", "/aegis", "/logins/codex", "/logins/codex/remove", "/account/logins/codex", "/account/logins/codex/remove", "/git", "/git/key", "/git/remove", "/people", "/people/ana/password", "/people/ana/remove", "/people/ana/agents", "/people/ana/role"] {
 			assert!(!open(Method::POST, path), "{path}");
 		}
-		for action in ["instructions", "git-add", "peers", "link", "promote", "demote", "people", "describe", "group", "forget", "archive", "reload", "invite", "clear", "delete-todo", "harness", "account", "sign-in", "sign-in-code", "sign-out", "fresh", "context", "aegis-key", "aegis-account", "aegis-renew", "aegis-look", "revoke", "on", "off", "git", "git-repos", "git-new-key", "git-key", "git-look", "git-off", "mcp-aegis", "mcp-remove", "mcp-key", "mcp-key-remove", "mcp-on", "mcp-look"] {
+		for action in ["spare", "instructions", "git-add", "peers", "link", "promote", "demote", "people", "describe", "group", "forget", "archive", "reload", "invite", "clear", "delete-todo", "harness", "account", "sign-in", "sign-in-code", "sign-out", "fresh", "context", "aegis-key", "aegis-account", "aegis-renew", "aegis-look", "revoke", "on", "off", "git", "git-repos", "git-new-key", "git-key", "git-look", "git-off", "mcp-aegis", "mcp-remove", "mcp-key", "mcp-key-remove", "mcp-on", "mcp-look"] {
 			assert!(!open(Method::POST, &format!("/agents/mine/{action}")), "{action}");
 		}
 	}

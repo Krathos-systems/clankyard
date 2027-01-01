@@ -90,6 +90,10 @@ The pictures and films in `docs/images/` show made-up agents. `banner.svg` draws
 - **An orchestrator gets tools, not an administrator's rights** (the user, 2026-12-30): `LEADS` in `mcp.rs`. Never add one that reaches a key, login, user or install command, or makes
   or deletes an agent: whoever may message an orchestrator can ask it for everything it can do, and an install command takes over an agent. It reaches everybody through `mates`.
   It may give repositories that Aegis or an agent already has, and switch MCP servers (the user, 2026-12-31), but not add an address: that could be anybody's.
+- **An orchestrator may put a template on free agents** (the user, 2027-01-01), which gives them the keys in it. So an administrator marks both: the template (`leads`) and each agent (`spare`). It names a template and never sees a key. One in a template that is an orchestrator
+  becomes an ordinary agent there: only a person makes those.
+- **An agent gets no turn until its container has set the old work aside** (`wipeId`, `setAside` in the runner), or one team's memory and keys would reach the next. It moves things and deletes only what is elsewhere too. What a harness or Aegis
+  newly reads from the home folder must be in `reads` or `mcp`, or it stays behind.
 - **A clone goes with its repository** (the user, 2026-12-31), unless something in it is nowhere else (`unsaved` in the runner). The relay names what to delete (`gone`), so the runner never concludes it from a repository that is
   missing in the list: removing a key empties that list too, and clones must survive it. Each entry has the moment of its change and counts once, so what an agent clones again itself stays.
 - **Jobs are gone from the page and the rules**, because Aegis says what an agent is for. The field `job` may still be in Valkey, unused.
