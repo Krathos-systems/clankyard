@@ -137,6 +137,9 @@ The pictures and films in `docs/images/` show made-up agents. `banner.svg` draws
 - **A copy and a template are the same thing** (`templates.rs`, the user, 2027-01-01): a setup of one agent or a category, built by the functions that the page uses. It never has a tunnel key, an account in Aegis or a login in a
   container, because two agents with one of those would be the same agent or log each other out. What an agent gets new in `Agent` belongs in `Member` too, or a copy silently lacks it.
 - **A template keeps its own copy of the keys**, in OpenBao, so it still works when its agent is gone. Its names of other agents are cleaned in `forget_name`, as `peers` are.
+- **A whole relay is one sealed file** (`backup.rs`, the user, 2027-01-01), with the tunnel's own key, so agents follow to another server without an install. What is in Valkey goes as its own `DUMP`, all of it except what ends by itself. OpenBao lets the relay list nothing, and that stays so:
+  `places` names every path, and a new kind of secret that is missing there is lost in a move. It goes only into an empty relay.
+- **A setup in a file came from anywhere**, so `checked` looks at all of it as if somebody typed it. Its keys are only in a sealed one, and orchestrators may not use it until somebody here says so.
 - **The setup guide is the yard's, not a person's** (`guide` in Valkey, 2026-12-30), because what it sets up is too. Its first two steps go on by a click only: whether a login is saved stands in OpenBao, which
   `/live` may not ask every 5 seconds. A yard where an agent already answered never shows it by itself.
 - **What somebody moves follows the mouse, and the others go past it** (`sortable` in `app.js`, the user, 2027-01-01). Not the browser's own dragging, which shows a picture and not where it lands. Never move the element itself in the page

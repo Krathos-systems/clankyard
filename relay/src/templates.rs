@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::{
 	App, Form,
 	auth::User,
-	bao, git, servers,
+	backup, bao, git, servers,
 	start::swarm_path,
 	ui::{Aegis, MANY, REPO, ROLE, TEAM, View, how_many, key_owner, scopes, tag, titled},
 	yard::{Agent, HARNESSES, Repo, Settings, Yard, harness, now, one_line, refuse},
@@ -62,6 +62,17 @@ struct Member {
 }
 /// By the name of the agent in the setup. Only its git key and the keys for its MCP files.
 type Keys = BTreeMap<String, bao::AgentSecrets>;
+
+/// A setup in a file, to take to another relay.
+#[derive(Serialize, Deserialize)]
+struct Packed {
+	clankyard: String,
+	version: u32,
+	name: String,
+	setup: Setup,
+	#[serde(default)]
+	keys: Keys,
+}
 
 fn member(agent: &Agent, instructions: Option<String>, aegis: &Aegis, user: &User) -> Result<Member> {
 	let (mut role, mut teams) = (String::new(), vec![]);
@@ -127,6 +138,89 @@ async fn find(app: &App, user: &User, field: impl Fn(&str) -> String) -> Result<
 	}
 	setup.talks = team && app.yard.talking().await?.contains(&setup.category);
 	Ok((setup, keys))
+}
+
+/// Where OpenBao has the keys of every template.
+pub async fn places(yard: &Yard) -> Result<Vec<String>> {
+	let mut all = vec![];
+	for name in names(yard).await? {
+		all.extend(kept(yard, &name).await?.map(|s| format!("templates/{}", s.id)));
+	}
+	Ok(all)
+}
+
+/// A file with what the form names, and what to call it. Its keys are in it only when a passphrase seals it.
+pub async fn export(app: &App, user: &User, form: &Form) -> Result<(String, Vec<u8>)> {
+	let passphrase = backup::passphrase(form)?;
+	let (mut setup, mut keys) = find(app, user, |f| form.get(f).into()).await?;
+	(setup.id, setup.leads) = (String::new(), false);
+	if passphrase.is_empty() {
+		keys.clear();
+	}
+	let name = ["template", "agent", "category"].map(|f| form.get(f)).concat();
+	let packed = Packed { clankyard: "setup".into(), version: backup::VERSION, name: name.clone(), setup, keys };
+	Ok(if passphrase.is_empty() { (format!("{name}.json"), serde_json::to_vec_pretty(&packed)?) } else { (format!("{name}.clankyard"), backup::seal(&packed, passphrase)?) })
+}
+/// Looks at everything in a setup from a file as if somebody typed it here. What points at the other relay is left out.
+async fn checked(mut packed: Packed, hosts: &[String]) -> Result<Packed> {
+	packed.name = one_line(&packed.name).chars().take(MAX_NAME).collect();
+	let setup = &mut packed.setup;
+	setup.leads = false; // only somebody here can allow that
+	setup.category = one_line(&setup.category);
+	let all: BTreeSet<String> = setup.agents.iter().map(|m| m.name.clone()).collect();
+	if packed.name.is_empty() || all.is_empty() || all.len() != setup.agents.len() || all.len() > MANY || (!setup.team && all.len() > 1) || setup.category.chars().count() > MAX_NAME {
+		refuse!("The setup in this file is not complete.");
+	}
+	let mut keys = Keys::new();
+	for m in &mut setup.agents {
+		crate::yard::check_name(&m.name)?;
+		if harness(&m.harness).is_none() {
+			refuse!("{} runs on {}, which this relay does not know. Update it first.", m.name, one_line(&m.harness));
+		}
+		m.peers.retain(|p| all.contains(p));
+		for repo in &mut m.repos {
+			*repo = git::at_address(&repo.url, hosts)?;
+		}
+		let has = packed.keys.remove(&m.name).unwrap_or_default();
+		m.git_key = match &has.ssh_key {
+			Some(key) => git::public_half(key).await?,
+			None => String::new(),
+		};
+		if !m.git_name.is_empty() {
+			(m.git_name, m.git_email) = git::identity(&Form(vec![("name".into(), m.git_name.clone()), ("email".into(), m.git_email.clone())]))?;
+		}
+		let mcp_keys = has.mcp_keys.iter().map(|(name, value)| servers::key(name, value)).collect::<Result<_>>()?;
+		keys.insert(m.name.clone(), bao::AgentSecrets { ssh_key: has.ssh_key, mcp_keys, ..Default::default() });
+	}
+	packed.keys = keys;
+	Ok(packed)
+}
+/// Keeps the setup in a file as a template, and says which page shows it.
+pub async fn import(app: &App, file: Value) -> Result<String> {
+	let Ok(packed) = serde_json::from_value(file) else { refuse!("The setup in this file is not complete.") };
+	let Packed { name, setup, keys, .. } = checked(packed, &app.git_hosts).await?;
+	let taken: BTreeSet<String> = names(&app.yard).await?.iter().map(|n| n.to_lowercase()).collect();
+	let name = unused(&name, |n| taken.contains(&n.to_lowercase()));
+	keep(app, &name, setup, &keys).await?;
+	Ok(path_of("template", &name))
+}
+/// This name, or with the first number after it that makes it a new one.
+fn unused(name: &str, taken: impl Fn(&str) -> bool) -> String {
+	if !taken(name) {
+		return name.into();
+	}
+	let base: String = name.chars().take(MAX_NAME - 4).collect();
+	(2..).map(|n| format!("{base} {n}")).find(|n| !taken(n)).expect("there are more numbers than names")
+}
+async fn keep(app: &App, name: &str, mut setup: Setup, keys: &Keys) -> Result<()> {
+	setup.id = uuid::Uuid::new_v4().to_string();
+	let path = format!("templates/{}", setup.id);
+	bao::put(&path, keys).await?;
+	if !redis::AsyncCommands::hset_nx::<_, _, _, bool>(&mut app.yard.0.clone(), TEMPLATES, name, serde_json::to_string(&setup)?).await? {
+		bao::remove(&path).await?;
+		refuse!("There is already a template {name}. Delete that one first, or choose another name.");
+	}
+	Ok(())
 }
 
 /// A name that nobody has, and that is taken from here on.
@@ -416,18 +510,11 @@ pub async fn act(app: &App, user: &User, action: &str, form: &Form) -> Result<Op
 			if name.is_empty() || name.chars().count() > MAX_NAME {
 				refuse!("The name of a template is 1 to {MAX_NAME} characters.");
 			}
-			let taken = || crate::yard::Refused(format!("There is already a template {name}. Delete that one first, or choose another name."));
 			if names(&app.yard).await?.iter().any(|n| n.to_lowercase() == name.to_lowercase()) {
-				return Err(taken().into());
+				refuse!("There is already a template {name}. Delete that one first, or choose another name.");
 			}
-			let (mut setup, keys) = find(app, user, |f| form.get(f).into()).await?;
-			setup.id = uuid::Uuid::new_v4().to_string();
-			let path = format!("templates/{}", setup.id);
-			bao::put(&path, &keys).await?;
-			if !redis::AsyncCommands::hset_nx::<_, _, _, bool>(&mut db, TEMPLATES, &name, serde_json::to_string(&setup)?).await? {
-				bao::remove(&path).await?;
-				return Err(taken().into());
-			}
+			let (setup, keys) = find(app, user, |f| form.get(f).into()).await?;
+			keep(app, &name, setup, &keys).await?;
 			Ok(Some(path_of("template", &name)))
 		}
 		"use" => {
@@ -478,6 +565,7 @@ pub async fn list(yard: &Yard) -> Result<Html> {
 			h3 { "From a template" }
 			@if names.is_empty() { p { "None yet. Save an agent or a whole category as one: the button is in its settings." } }
 			@else { div.stack { @for name in &names { a.button href=(path_of("template", name)) { (name) } } } }
+			p { "Or " a href="/backup#backup-in" { "open a file" } " from another relay." }
 		}
 	})
 }
@@ -495,12 +583,7 @@ fn show(view: &View, (kind, name): &(&str, String), setup: &Setup, keys: &Keys, 
 	let hidden = html! { input type="hidden" name=(kind) value=(name); };
 	let mut taken: BTreeSet<String> = view.agents.iter().map(|a| a.name.clone()).collect();
 	let has = |c: &str| view.categories.iter().any(|o| o.to_lowercase() == c.to_lowercase());
-	let into = if setup.team && has(&setup.category) {
-		let base: String = setup.category.chars().take(MAX_NAME - 4).collect();
-		(2..).map(|n| format!("{base} {n}")).find(|c| !has(c)).expect("there are more numbers than categories")
-	} else {
-		setup.category.clone()
-	};
+	let into = unused(&setup.category, |c| setup.team && has(c));
 	titled(&if saved { name.clone() } else { format!("Copy {name}") }, html! {
 		div.page {
 			form method="post" action="/template/make" {
@@ -544,6 +627,14 @@ fn show(view: &View, (kind, name): &(&str, String), setup: &Setup, keys: &Keys, 
 					button { "Save as template" }
 				}
 			}
+			form.apart.download method="post" action="/template/export" {
+				(hidden)
+				h3 { "Or take it to another relay" }
+				p { "Open the file there, under Server settings, Backup. It becomes a template." }
+				(backup::passphrase_fields(false))
+				p { "With a passphrase its keys go along. Without one they stay out, and anybody can read the rest, such as the instructions." }
+				button { "Download" }
+			}
 		}
 	})
 }
@@ -584,6 +675,25 @@ mod tests {
 		let long = "a".repeat(31);
 		assert_eq!(free(&long, &mut taken), long);
 		assert_eq!(free(&long, &mut taken), format!("{}-2", "a".repeat(29)));
+	}
+
+	#[tokio::test]
+	async fn a_setup_from_a_file_is_looked_at_like_a_form() {
+		let file = |change: &dyn Fn(&mut Value)| {
+			let mut file = json!({ "clankyard": "setup", "version": 1, "name": "Web", "setup": { "team": true, "category": "Web", "leads": true, "agents": [
+				{ "name": "a", "harness": "codex", "git_key": "ssh-ed25519 x", "peers": ["b", "elsewhere"], "repos": [{ "name": "x", "path": "../..", "url": "ssh://git@github.com/acme/site.git" }] },
+				{ "name": "b", "harness": "claude-code" },
+			] } });
+			change(&mut file);
+			checked(serde_json::from_value(file).unwrap(), &[])
+		};
+		let good = file(&|_| ()).await.unwrap().setup;
+		assert!(!good.leads && good.agents[0].git_key.is_empty(), "nobody here allowed it, and there is no key to it");
+		assert_eq!((good.agents[0].peers.as_slice(), good.agents[0].repos[0].path.as_str()), (["b".to_string()].as_slice(), "acme/site"));
+		for (at, bad) in [("/setup/agents/0/name", json!("A b")), ("/setup/agents/0/name", json!("b")), ("/setup/agents/0/harness", json!("vim")), ("/setup/agents/0/repos/0/url", json!("--upload-pack=x")), ("/setup/agents", json!([])), ("/name", json!(" "))] {
+			assert!(file(&|f| *f.pointer_mut(at).unwrap() = bad.clone()).await.is_err(), "{at} {bad}");
+		}
+		assert!(file(&|f| f["keys"] = json!({ "b": { "mcpKeys": { "A B": "x" } } })).await.is_err());
 	}
 
 	#[test]

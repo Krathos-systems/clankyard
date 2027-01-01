@@ -287,6 +287,9 @@ Its own git key and keys for MCP servers go along too, so the copy uses the same
 **What does not:** who it is shared with, its messages and conversation, its Claude login, and a shared folder. Nobody who may message the old agent may message the new one, except the others in the same copy.
 An agent with a role in Aegis gets a new account there with that role and those teams, which can read. Give it **Can edit** yourself.
 
+**To take it to another ClankYard**, press **Download** on that page. Open the file there, under **Server settings**, **Backup**: it becomes a template. With a passphrase the keys go along, and the file is encrypted.
+Without one they stay out, so you can share the file, but anybody can read the instructions in it. Agents outside the copy are left out of **Can message**, and a role in Aegis must exist there too.
+
 The new agents then need [one command](#several-at-once) on the machine that will hold them. If one cannot be made, none of them are.
 
 ## An agent that manages the others
@@ -413,6 +416,25 @@ The [README](../README.md#set-up-the-relay) says how to set it up.
 **From before 2026-12-30?** Run `./openbao/one-version.sh` once, with the recovery key. OpenBao then stops keeping replaced keys, and drops those it has.
 
 Keep a copy of `openbao` and one of `secrets/unseal-key` in different places: whoever has both can read every key.
+
+### In one file
+
+**Server settings**, **Backup**, **Download everything** makes one encrypted file of the whole relay: agents, messages, settings, users, templates, logins and keys. Keep the passphrase somewhere else: without it nobody can open the file.
+Not in it: `.env`, with the administrators and `GIT_HOSTS`, and what is in the agents' containers. Those stay on their machines.
+
+**To move to another server**, without installing any agent again:
+
+1. Set up the new relay with `./setup.sh` and the same domain. Copy `GIT_HOSTS` and `CLIENT_IMAGE` from the old `.env`, if you use them. Add no agents.
+2. On the old one, download everything. Then stop it at once with `docker compose stop`: what happens there later is not in the file, and two relays must not run the same agents.
+3. Let the domain lead to the new server.
+4. Open the file there, under **Server settings**, **Backup**. The relay starts again with the keys of the old one.
+
+Agents look the address up again after 5 minutes without the relay, and go on with the messages that waited. A session does not do that by itself: restart its container.
+With another domain, or when the address is an IP address that changed, each agent needs a new install command.
+
+A whole relay can only be opened on one without agents and templates, with the same version of ClankYard or a newer one.
+
+### The volumes
 
 **A backup** of both volumes, in the folder above this one. The relay is off for a moment, and agents connect again by themselves:
 

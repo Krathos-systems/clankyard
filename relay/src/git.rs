@@ -126,7 +126,7 @@ async fn new_key() -> Result<String> {
 	.await
 }
 /// The public half, without the comment. Refuses what is no private key, and one with a passphrase, which an agent cannot type.
-async fn public_half(key: &str) -> Result<String> {
+pub async fn public_half(key: &str) -> Result<String> {
 	with_folder(async |file| {
 		fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(file).await?.write_all(key.as_bytes()).await?;
 		match run("ssh-keygen", &["-y", "-P", "", "-f", file], "").await {
@@ -148,7 +148,7 @@ async fn key_of(pasted: &str) -> Result<(String, String)> {
 	Ok((key, public))
 }
 /// The name and email for commits.
-fn identity(form: &Form) -> Result<(String, String)> {
+pub fn identity(form: &Form) -> Result<(String, String)> {
 	let one_line = |field| form.get(field).split_whitespace().collect::<Vec<_>>().join(" ");
 	let (n, e) = (one_line("name"), one_line("email"));
 	if n.is_empty() || !e.contains('@') || n.len() + e.len() > 200 || [&n, &e].iter().any(|t| t.contains(['<', '>'])) {

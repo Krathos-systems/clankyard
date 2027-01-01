@@ -1,6 +1,7 @@
 //! Two servers: agents on the tunnel (:8000, known by their address) and the operator's page (:8080, behind Caddy).
 mod aegis;
 mod auth;
+mod backup;
 mod bao;
 mod git;
 mod markdown;
@@ -24,9 +25,10 @@ use anyhow::{Context, Result};
 use axum::{
 	Json, Router,
 	body::Bytes,
-	extract::{ConnectInfo, DefaultBodyLimit},
+	extract::{ConnectInfo, DefaultBodyLimit, FromRequest, Multipart, Request},
 	http::{HeaderMap, Method, StatusCode, Uri, header},
 	response::{IntoResponse, Response},
+	routing::post,
 };
 use auth::User;
 use maud::Html;
@@ -547,7 +549,7 @@ async fn view_of(app: &App, user: &User, path: &str, asked: Asked) -> Result<Opt
 	let Asked { before, find, archive, category } = asked;
 	let about = user.admin && [Some(ui::READS), Some(ui::STEPS)].contains(&ui::beyond(path));
 	let name = path.strip_prefix("/agents/").filter(|_| !about);
-	if name.is_none() && !about && !["/", "/all", ui::SITE, ui::MACHINES, "/category", "/new", "/template", "/install", ui::OVERVIEW, "/people", "/aegis", "/logins", "/git", "/account"].contains(&path) {
+	if name.is_none() && !about && !["/", "/all", ui::SITE, ui::MACHINES, "/category", "/new", "/template", "/install", ui::OVERVIEW, "/people", "/aegis", "/logins", "/git", "/backup", "/account"].contains(&path) {
 		return Ok(None);
 	}
 	let mut agents = app.yard.list().await?;
@@ -651,6 +653,39 @@ async fn who_signed_in(app: &App, token: &str) -> Result<Option<User>> {
 	Ok(app.logins.now(&name, person.as_ref()).filter(|(_, now)| *now == mark).map(|(user, _)| user))
 }
 
+/// A file from another relay. Apart from the other forms, because it can be large: nothing is read before it is clear who sends it.
+async fn import(app: &Arc<App>, from: IpAddr, headers: &HeaderMap, request: Request) -> Result<Response> {
+	let header = |name| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or_default();
+	if !app.from.contains(&from.to_canonical()) || header(header::ORIGIN) != app.origin {
+		return Ok((StatusCode::FORBIDDEN, "Wrong origin").into_response());
+	}
+	let token = auth::token_in(header(header::COOKIE)).unwrap_or_default();
+	let Some(user) = who_signed_in(app, token).await?.filter(|u| u.admin) else { return Ok(go("/login?to=/backup", None)) };
+	let broken = |e: String| Refused(format!("The file did not arrive: {e}"));
+	let mut form = Multipart::from_request(request, &()).await.map_err(|e| broken(e.body_text()))?;
+	let (mut file, mut passphrase) = (Bytes::new(), String::new());
+	while let Some(field) = form.next_field().await.map_err(|e| broken(e.body_text()))? {
+		match field.name() {
+			Some("file") => file = field.bytes().await.map_err(|e| broken(e.body_text()))?,
+			Some("passphrase") => passphrase = field.text().await.map_err(|e| broken(e.body_text()))?,
+			_ => {}
+		}
+	}
+	let found = backup::open(&file, &passphrase)?;
+	if found["clankyard"] == "setup" {
+		let to = templates::import(app, found).await?;
+		println!("{}: /import {to}", user.name);
+		return Ok(go(&to, None));
+	}
+	backup::take_over(app, found).await?;
+	println!("{}: /import, a whole relay. Starting again with its keys", user.name);
+	tokio::spawn(async {
+		sleep(Duration::from_secs(2)).await; // for the answer
+		std::process::exit(0); // Docker starts it again
+	});
+	Ok(go("/backup?saved=all", None))
+}
+
 async fn ui_request(app: &Arc<App>, from: IpAddr, method: Method, uri: Uri, headers: &HeaderMap, body: Bytes) -> Result<Response> {
 	if !app.from.contains(&from.to_canonical()) {
 		return Ok(StatusCode::FORBIDDEN.into_response());
@@ -725,6 +760,13 @@ async fn ui_request(app: &Arc<App>, from: IpAddr, method: Method, uri: Uri, head
 
 	if method == Method::POST {
 		let form = Form(form_urlencoded::parse(&body).into_owned().collect());
+		if let [what @ ("template" | "backup"), "export"] = parts[..] {
+			let (name, file) = if what == "template" { templates::export(app, &user, &form).await? } else { (format!("relay-{}.clankyard", &yard::moment(yard::now())[..10]), backup::everything(app, backup::passphrase(&form)?).await?) };
+			println!("{}: downloaded {name:?}", user.name);
+			let name: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "-._".contains(c) { c } else { '-' }).collect();
+			let headers = [(header::CONTENT_TYPE, "application/octet-stream".into()), (header::CONTENT_DISPOSITION, format!("attachment; filename=\"clankyard-{name}\""))];
+			return Ok((PAGE_HEADERS, headers, file).into_response());
+		}
 		let (location, what) = match parts[..] {
 			["agents"] => {
 				let to = templates::make_new(app, &form).await?;
@@ -920,6 +962,10 @@ async fn ui_request(app: &Arc<App>, from: IpAddr, method: Method, uri: Uri, head
 			let used = view.agents.iter().filter(|a| a.shares_key && !a.git_key.is_empty()).count();
 			ui::More { page: git::shared_page(&app.yard.shared_git().await?, used, &query("saved")), ..Default::default() }
 		}
+		(None, ["backup"]) => {
+			let empty = view.agents.is_empty() && templates::places(&app.yard).await?.is_empty();
+			ui::More { page: backup::page(&query("saved"), empty), ..Default::default() }
+		}
 		(None, ["new"]) => ui::More { page: templates::list(&app.yard).await?, ..Default::default() },
 		(None, ["template"]) => ui::More { page: templates::page(app, &view, query).await?, ..Default::default() },
 		(None, ["category"]) => ui::More { page: ui::category(&view, &aegis, &app.git_hosts, &query("saved"))?, ..Default::default() },
@@ -1039,7 +1085,11 @@ async fn main() -> Result<()> {
 	let agents = Router::new().fallback(async move |ConnectInfo(from): ConnectInfo<SocketAddr>, method: Method, uri: Uri, body: Bytes| {
 		agent_request(&shared, from.ip(), method, uri, body).await.unwrap_or_else(|e| failed(&e, false))
 	});
-	let page = Router::new().fallback(async move |ConnectInfo(from): ConnectInfo<SocketAddr>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes| {
+	let shared = app.clone();
+	let importing = async move |ConnectInfo(from): ConnectInfo<SocketAddr>, headers: HeaderMap, request: Request| {
+		import(&shared, from.ip(), &headers, request).await.unwrap_or_else(|e| failed(&e, true))
+	};
+	let page = Router::new().route("/import", post(importing).layer(DefaultBodyLimit::max(backup::MAX_BYTES))).fallback(async move |ConnectInfo(from): ConnectInfo<SocketAddr>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes| {
 		let browser = headers.get(header::ACCEPT).is_some_and(|v| v.to_str().is_ok_and(|v| v.contains("text/html")));
 		ui_request(&app, from.ip(), method, uri, &headers, body).await.unwrap_or_else(|e| failed(&e, browser))
 	});
@@ -1078,12 +1128,12 @@ mod tests {
 		for path in ["/", "/all", "/live", "/account", "/app.js", "/font.woff2", "/agents/mine"] {
 			assert!(open(Method::GET, path), "{path}");
 		}
-		for path in ["/site", "/site/machines", "/category", "/new", "/template", "/install", "/settings", "/aegis", "/logins", "/git", "/people", "/agents/other", "/agents/mine/wg0.conf", "/agents/mine/context", "/agents/mine/steps", "/agents/mine/", "/agents/", "/x"] {
+		for path in ["/site", "/site/machines", "/category", "/new", "/template", "/install", "/settings", "/aegis", "/logins", "/git", "/people", "/backup", "/agents/other", "/agents/mine/wg0.conf", "/agents/mine/context", "/agents/mine/steps", "/agents/mine/", "/agents/", "/x"] {
 			assert!(!open(Method::GET, path), "{path}");
 		}
 		assert!(open(Method::POST, "/account/password") && open(Method::POST, "/account/nick"));
 		assert!(open(Method::POST, "/agents/mine/send") && open(Method::POST, "/agents/mine/stop"));
-		for path in ["/guide", "/template/make", "/template/use", "/template/leads", "/category/spare", "/category/release", "/template/save", "/template/delete", "/site/sync", "/category/members", "/category/rename", "/category/move", "/category/talk", "/category/repos", "/category/sync", "/category/on", "/category/off", "/category/delete", "/agents/other/send", "/agents/other/stop", "/agents", "/category/add", "/aegis", "/logins/codex", "/logins/codex/remove", "/account/logins/codex", "/account/logins/codex/remove", "/git", "/git/key", "/git/remove", "/people", "/people/ana/password", "/people/ana/remove", "/people/ana/agents", "/people/ana/role"] {
+		for path in ["/guide", "/backup/export", "/template/export", "/import", "/template/make", "/template/use", "/template/leads", "/category/spare", "/category/release", "/template/save", "/template/delete", "/site/sync", "/category/members", "/category/rename", "/category/move", "/category/talk", "/category/repos", "/category/sync", "/category/on", "/category/off", "/category/delete", "/agents/other/send", "/agents/other/stop", "/agents", "/category/add", "/aegis", "/logins/codex", "/logins/codex/remove", "/account/logins/codex", "/account/logins/codex/remove", "/git", "/git/key", "/git/remove", "/people", "/people/ana/password", "/people/ana/remove", "/people/ana/agents", "/people/ana/role"] {
 			assert!(!open(Method::POST, path), "{path}");
 		}
 		for action in ["spare", "instructions", "git-add", "peers", "link", "promote", "demote", "people", "describe", "group", "forget", "archive", "reload", "invite", "clear", "delete-todo", "harness", "account", "sign-in", "sign-in-code", "sign-out", "fresh", "context", "aegis-key", "aegis-account", "aegis-renew", "aegis-look", "revoke", "on", "off", "git", "git-repos", "git-new-key", "git-key", "git-look", "git-off", "mcp-aegis", "mcp-remove", "mcp-key", "mcp-key-remove", "mcp-on", "mcp-look"] {

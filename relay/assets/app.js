@@ -443,7 +443,7 @@ document.addEventListener("click", (e) => {
 
 document.addEventListener("submit", async (e) => {
 	const form = e.target, button = e.submitter ?? $("button", form);
-	if (form.method !== "post") return;
+	if (form.method !== "post" || form.matches(".download")) return; // the page stays as it is
 	e.preventDefault();
 	// A form that saves itself looks for newer clicks when it is done.
 	if (form.matches(".sent")) return;
@@ -453,7 +453,7 @@ document.addEventListener("submit", async (e) => {
 	const action = form.getAttribute("action").split("/").at(-1);
 	if (form.matches(".at-once")) await saveNow(form);
 	else if (form.matches(".quick") || ["send", "stop", "delete-todo"].includes(action)) await inPlace(form);
-	else if (form.closest(".part") && !["invite", "revoke"].includes(action)) await save(form);
+	else if (form.closest(".part") && !form.matches("[enctype]") && !["invite", "revoke"].includes(action)) await save(form);
 	else return HTMLFormElement.prototype.submit.call(form);
 	form.classList.remove("sent");
 	button.removeAttribute("aria-busy");
@@ -476,7 +476,7 @@ addEventListener("pageshow", () => {
 	for (const b of all("[aria-busy]")) b.removeAttribute("aria-busy");
 	check();
 });
-addEventListener("beforeunload", (e) => { if ($(".changed:not(.sent,.at-once)")) e.preventDefault(); });
+addEventListener("beforeunload", (e) => { if ($(".changed:not(.sent,.at-once,.download)")) e.preventDefault(); });
 
 /* Categories: an administrator drags an agent to another one in the list. A finger cannot: there it is a field in the settings. */
 

@@ -44,7 +44,7 @@ impl Server {
 
 const MAX_KEYS: usize = 50;
 /// The name and value of a key for MCP files, or why not.
-fn key(name: &str, value: &str) -> Result<(String, String)> {
+pub fn key(name: &str, value: &str) -> Result<(String, String)> {
 	let (name, value) = (name.trim(), value.trim());
 	if name.len() > 64 || name.starts_with(|c: char| c.is_ascii_digit()) || name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
 		refuse!("The name of a key has only letters, digits and _, such as GITHUB_TOKEN.");
@@ -59,7 +59,7 @@ async fn secrets(agent: &str) -> Result<bao::AgentSecrets> {
 	Ok(bao::get(&format!("agents/{agent}")).await?.unwrap_or_default())
 }
 
-fn path(agent: &str) -> String {
+pub fn path(agent: &str) -> String {
 	format!("servers/{agent}")
 }
 async fn load(agent: &str) -> Result<Servers> {

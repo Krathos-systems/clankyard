@@ -650,12 +650,7 @@ impl Yard {
 
 	/// Refuses a name that a new agent cannot have.
 	pub async fn check_new(&self, name: &str) -> Result<()> {
-		let good = name.len() <= 31
-			&& name.starts_with(|c: char| c.is_ascii_lowercase())
-			&& name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-		if !good || ["operator", "administrator"].contains(&name) {
-			refuse!("A name is 1 to 31 characters: small letters, digits and dashes, starting with a letter. `operator` and `administrator` are taken.");
-		}
+		check_name(name)?;
 		if self.db().sismember("agents", name).await? {
 			refuse!("{name} already exists.");
 		}
@@ -1991,6 +1986,15 @@ pub fn may_send(agent: &Agent) -> String {
 pub fn prompt(messages: &[Message], agent: &Agent) -> Result<String> {
 	let lines = messages.iter().map(serde_json::to_string).collect::<Result<Vec<_>, _>>()?.join("\n");
 	Ok(format!("Your ClankYard settings now, whatever they were before: {} It is {} now.\n\nNew ClankYard messages, one JSON object per line:\n\n{lines}", may_send(agent), moment(now())))
+}
+
+/// Whether an agent can have this name.
+pub fn check_name(name: &str) -> Result<()> {
+	let good = name.len() <= 31 && name.starts_with(|c: char| c.is_ascii_lowercase()) && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+	if !good || ["operator", "administrator"].contains(&name) {
+		refuse!("A name is 1 to 31 characters: small letters, digits and dashes, starting with a letter. `operator` and `administrator` are taken.");
+	}
+	Ok(())
 }
 
 pub fn system(agent: &Agent) -> String {

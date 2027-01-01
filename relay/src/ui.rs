@@ -1576,7 +1576,7 @@ fn account_page(view: &View, logins: &Html, just: &str) -> Html {
 
 /// What counts for the whole yard, with a menu of its own. The settings icon opens the first one.
 pub const OVERVIEW: &str = "/settings";
-const SERVER: [(&str, &str); 5] = [(OVERVIEW, "Overview"), ("/logins", "Logins"), ("/git", "Git"), ("/aegis", "Aegis"), ("/people", "Users")];
+const SERVER: [(&str, &str); 6] = [(OVERVIEW, "Overview"), ("/logins", "Logins"), ("/git", "Git"), ("/aegis", "Aegis"), ("/people", "Users"), ("/backup", "Backup")];
 pub fn server_settings(path: &str, inner: Html) -> Html {
 	titled("Server settings", html! {
 		nav.tabs aria-label="Server settings" {
@@ -1851,7 +1851,7 @@ pub fn page(view: &View, endpoints: &[String], aegis: &Aegis, more: &More, just:
 				"/people" => (people(view, just)),
 				"/aegis" => (connection(aegis, just)),
 				"/account" => (account_page(view, &more.page, just)),
-				path if ["/category", "/template", "/install", OVERVIEW, "/logins", "/git"].contains(&path) || beyond(path).is_some() => (more.page),
+				path if ["/category", "/template", "/install", OVERVIEW, "/logins", "/git", "/backup"].contains(&path) || beyond(path).is_some() => (more.page),
 				_ if is_site(view) => (site_page(view, aegis)),
 				_ => { main { header { (back()) h1 { "All messages" } (search(view)) } (conversation(view)) @if view.is_history() { (newest(view)) } } },
 			}
