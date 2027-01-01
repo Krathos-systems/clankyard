@@ -1736,7 +1736,7 @@ fn people(view: &View, just: &str) -> Html {
 	})
 }
 
-fn chat(view: &View, a: &Agent) -> Html {
+pub fn chat(view: &View, a: &Agent) -> Html {
 	let hint = format!("Message {}", a.name); // a description can fill the whole box on a phone
 	html! {
 		main {

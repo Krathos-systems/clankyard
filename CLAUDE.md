@@ -132,6 +132,8 @@ The pictures and films in `docs/images/` show made-up agents. `banner.svg` draws
   `/live` may not ask every 5 seconds. A yard where an agent already answered never shows it by itself.
 - **What somebody moves follows the mouse, and the others go past it** (`sortable` in `app.js`, the user, 2027-01-01). Not the browser's own dragging, which shows a picture and not where it lands. Never move the element itself in the page
   while it is held: it would lose the pointer.
+- **Another agent opens in the same page** (`open` in `app.js`, the user, 2027-01-01), because a new page for each was too slow for hotkeys. Its messages come from `?only=messages`, which never asks OpenBao or Aegis, and often before somebody asks for them (`warm`). Its settings
+  come after that, and the old ones cannot be pressed meanwhile. So whatever waits for an answer must look whether its form is still on the page: the parts of two agents have the same names.
 - **Tab opens the next agent** (the user, 2027-01-01), but only from the message box or with no focus at all, and not after Esc. Without that way out, nobody reaches the rest of the page with a keyboard.
 - **The settings have only the names of the files an agent reads.** Their texts can be 500 kB, so the script gets them from the page of `reads` at the first one somebody opens or searches.
 - **What only agents read is folded on an agent's page** (`between_agents` in `ui.rs`), also for users. An open one is known by the messages in it: its first one changes when older ones leave the page.

@@ -825,6 +825,10 @@ async fn ui_request(app: &Arc<App>, from: IpAddr, method: Method, uri: Uri, head
 	let Some(view) = view_of(app, &user, path, Asked { before: query("before"), find: query("q").trim().into(), archive: query("archive"), category: query("name") }).await? else {
 		return Ok(no_page());
 	};
+	// What the script shows at once when somebody goes to another agent. The settings take longer, and come after it.
+	if let (Some(agent), "messages") = (&view.agent, query("only").as_str()) {
+		return Ok(shown(StatusCode::OK, ui::chat(&view, agent)));
+	}
 	// Aegis can be slow, so only what shows it asks. Right after a change, the answer must be new.
 	let changed = path == "/aegis" || ["aegis", "context", "git"].iter().any(|a| query("saved").starts_with(a));
 	let aegis = if changed { aegis_state(app).await? } else if ui::shows_aegis(&view) { known_aegis(app).await? } else { Arc::default() };
